@@ -149,4 +149,4 @@ Each milestone ends in a demonstration. Complete the first two with scripted res
 
 **Pilot evaluation.** Run the CSV feature, a backend-only rule change, and a UI-only change. Compare the evidence with a human review. Record missed defects, unnecessary repair rounds, cost per reviewed change, and active review time. Expand to a real project only after demonstrating that skipped checks, stale approvals, and unauthorized writes cannot lead to publication.
 
-**First implementation task once approved** — Define the project profile and handoff records, then walk the CSV example through all three decisions with synthetic results. This tests the communication design before spending money on model calls or granting write access.
+**Offline demonstration** — The [walkthrough](../README.md#run-the-offline-walkthrough) exercises the project profile, handoffs, approvals, and simulated evidence for milestones 1 and 2. The sample application and live model calls begin in milestone 3.

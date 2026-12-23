@@ -1,0 +1,172 @@
+"""Local operator interface for the offline walkthrough."""
+
+import getpass
+import json
+import os
+from contextlib import contextmanager
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import uuid4
+
+import typer
+from langgraph.checkpoint.sqlite import SqliteSaver
+from langgraph.types import Command
+from langsmith import tracing_context
+
+from . import demo
+from .contracts import Decision, Role
+from .workflow import Run, workflow
+
+app = typer.Typer(no_args_is_help=True, help="Run the offline Software Factory walkthrough.")
+
+
+@contextmanager
+def session(run_id: str):
+    path = Path(os.environ.get("FACTORY_DB", Path.home() / ".software-factory" / "demo.sqlite3"))
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tracing_context(enabled=False), SqliteSaver.from_conn_string(str(path)) as saver:
+        yield workflow(saver), {"configurable": {"thread_id": run_id}}
+
+
+def load(graph, config):
+    snapshot = graph.get_state(config)
+    if not snapshot.values:
+        raise typer.BadParameter("Unknown run ID")
+    return Run.model_validate(snapshot.values["run"]), snapshot
+
+
+def display(graph, config, as_json=False):
+    run, snapshot = load(graph, config)
+    ticket = snapshot.interrupts[0].id if snapshot.interrupts else None
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "mode": "offline-demo",
+                    "run": run.model_dump(mode="json"),
+                    "ticket": ticket,
+                    "gate": run.waiting,
+                },
+                indent=2,
+            )
+        )
+        return
+
+    typer.echo(f"OFFLINE DEMO | {run.id} | {run.waiting or run.stage}")
+    typer.echo("Simulated data only. No source changes, model calls, or publication.")
+    typer.echo(f"{run.request}    Steps used: {len(run.history)}/{run.budget}")
+    for h in run.history:
+        doc = h.document
+        typer.echo(f"\n#{h.revision} {doc.role}  inputs {list(h.inputs)}")
+        if doc.role == Role.WRITER:
+            typer.echo(f"  {doc.outcome}")
+            for c in doc.criteria:
+                typer.echo(f"  {c.id}  {c.expected}")
+            typer.echo(f"  Excludes: {', '.join(doc.exclusions)}")
+            if doc.replaces:
+                typer.echo(f"  Retired: {', '.join(doc.replaces)}")
+        elif doc.role == Role.MANAGER:
+            typer.echo(f"  {doc.interface}")
+            for task in doc.tasks:
+                typer.echo(
+                    f"  {task.owner} ({', '.join(task.criteria)}) {', '.join(task.paths)}"
+                    f" [{task.check}] {task.instructions}"
+                )
+            typer.echo(f"  Risk: {doc.risk} Rollback: {doc.rollback}")
+        elif doc.role == Role.RESEARCHER:
+            for line in (*doc.observations, *doc.questions):
+                typer.echo(f"  {line}")
+        elif doc.role == Role.VERIFIER:
+            typer.echo(f"  {doc.candidate}")
+            for row in doc.results:
+                typer.echo(f"  {row.criterion} {row.result.upper()} {row.test} - {row.observed}")
+        elif doc.role == Role.VALIDATOR:
+            typer.echo(f"  {doc.candidate} | {len(doc.findings)} findings")
+            for f in doc.findings:
+                typer.echo(
+                    f"  {f.severity} {f.criterion} -> {f.owner}: {f.evidence} {f.correction}"
+                )
+        else:
+            typer.echo(f"  {', '.join(doc.paths)} | {doc.summary} {doc.interface}")
+        for d in run.decisions:
+            if d.revision == h.revision:
+                typer.echo(f"  [{d.actor} {d.action} {d.gate}] {d.comment}")
+
+    if ticket:
+        prefix = f"factory decide {run.id} {ticket}"
+        if run.waiting == "budget":
+            typer.echo(f"\nBudget exhausted. {prefix} extend --budget {run.budget + 7}")
+        else:
+            if run.stage != "review" or run.ready():
+                typer.echo(f"\n{prefix} approve")
+            else:
+                typer.echo("\nReview blocked. Check the findings above.")
+            other = "page" if run.scope == "all" else "all"
+            typer.echo(f"{prefix} revise --scope {other}")
+        typer.echo(f"{prefix} cancel")
+    elif snapshot.next:
+        typer.echo(f"Interrupted. Continue with factory resume {run.id}")
+
+
+@app.command("demo")
+def start(
+    budget: int = typer.Option(7, min=1, help="Total simulated agent steps."),
+    short_export: bool = typer.Option(False, help="Simulate an export capped at 20 rows."),
+):
+    """Start the CSV example and stop for the first decision."""
+    run = Run(id=uuid4().hex, profile=demo.profile(budget), short_export=short_export)
+    with session(run.id) as (graph, config):
+        graph.invoke({"run": run.model_dump(mode="json")}, config)
+        display(graph, config)
+
+
+@app.command()
+def show(run_id: str, as_json: bool = typer.Option(False, "--json")):
+    """Inspect a saved run. Use --json for the complete local review packet."""
+    with session(run_id) as (graph, config):
+        display(graph, config, as_json)
+
+
+@app.command()
+def resume(run_id: str):
+    """Continue an interrupted process, stopping at any pending decision."""
+    with session(run_id) as (graph, config):
+        _, snapshot = load(graph, config)
+        if snapshot.next and not snapshot.interrupts:
+            graph.invoke(None, config)
+        display(graph, config)
+
+
+@app.command()
+def decide(
+    run_id: str,
+    ticket: str,
+    action: str,
+    scope: str | None = None,
+    budget: int | None = None,
+    comment: str = "",
+):
+    """Approve, revise, cancel, or extend the pending decision printed by show."""
+    with session(run_id) as (graph, config):
+        run, snapshot = load(graph, config)
+        if not snapshot.interrupts or ticket != snapshot.interrupts[0].id:
+            raise typer.BadParameter("Stale ticket or no pending decision")
+        try:
+            decision = Decision(
+                actor=getpass.getuser(),
+                at=datetime.now(UTC),
+                gate=run.waiting,
+                ticket=ticket,
+                revision=len(run.history),
+                action=action,
+                scope=scope,
+                budget=budget,
+                comment=comment,
+            )
+            # Validate before passing the answer to the checkpointer. Invalid
+            # answers must leave the pending interrupt available for another try.
+            run.decide(decision)
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+        graph.invoke(Command(resume={ticket: decision.model_dump(mode="json")}), config)
+        display(graph, config)
