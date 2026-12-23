@@ -1,6 +1,8 @@
 # Software Factory
 
-**Planning stage.** The goal is to turn a feature request into a proposed change that a person can review. Seven specialized agents would share the work, with a human approving the requirements, the technical plan, and the final result.
+Software Factory aims to turn a feature request into a reviewable change. Seven specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
+
+The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the OpenAI Responses API with Python 3.14, LangGraph, Pydantic, and SQLite. The [implementation plan](docs/implementation-plan.md) covers agent communication, permissions, and delivery milestones.
 
 ## Proposed workflow
 
@@ -26,4 +28,4 @@ Walk through “Let users export filtered results as CSV” on paper. If the tab
 
 ## Inspiration
 
-This proposal draws on Ray Fu’s [YouTube Short](https://www.youtube.com/shorts/CVtd7Me_uP4) and [companion guide](https://www.raycfu.com/guides/software-factory-claude-agents). The model, orchestration tools, and implementation language are open decisions.
+The workflow draws on Ray Fu’s [YouTube Short](https://www.youtube.com/shorts/CVtd7Me_uP4) and [companion guide](https://www.raycfu.com/guides/software-factory-claude-agents).

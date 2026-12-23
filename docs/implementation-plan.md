@@ -1,0 +1,152 @@
+# Software Factory implementation plan
+
+**Status — stack selected for the first release.** The milestones below describe intended behavior. See the [README](../README.md) for current implementation status.
+
+The factory should turn a feature request into a reviewable change. A reviewer should be able to select any requirement and find the decision behind it, the files that implement it, the test that exercises it, and the result for the exact revision under review.
+
+The seven roles and three human decisions follow [Ray Fu’s guide](https://www.raycfu.com/guides/software-factory-claude-agents) for the [original Short](https://www.youtube.com/shorts/CVtd7Me_uP4). All seven roles use GPT-6.3 Astra in live runs. The first two milestones use deterministic fixtures.
+
+[Agent roles](#who-does-what) · [Approvals](#workflow-and-human-decisions) · [Communication](#how-agents-communicate) · [Stack](#technology-stack) · [Recovery](#verification-and-recovery) · [CSV example](#csv-export-walkthrough) · [Milestones](#delivery-sequence)
+
+## First release
+
+Start with one operator, one trusted Git repository, and one feature at a time. Run the coordinator locally from a terminal. Use a disposable sample application with synthetic data for the first complete run. The factory is a separate tool from the application it changes.
+
+**Input** — A feature request, a target repository and base commit, and an operator-approved project profile. The profile identifies source and test directories, permitted checks, excluded files, the test environment, the model, and the run budget.
+
+**Output** — A local patch and a review packet containing the approved story and brief, the diff, test evidence, unresolved findings, and a proposed pull request description. The operator may authorize opening a draft pull request at the final review.
+
+Keep merge, deployment, production access, concurrent feature work, a hosted dashboard, and automatic dependency upgrades outside the first release. An existing project keeps its own language, framework, and conventions.
+
+## Who does what
+
+The coordinator is ordinary application logic. It chooses the next step, provides the permitted tools, records decisions, and checks results. Each agent starts a fresh session with a role, a task, and a specific set of inputs. One model can perform all seven roles.
+
+| Agent | Receives | Responsibility and required output | Authority |
+| --- | --- | --- | --- |
+| **1. Researcher** | Request, project profile, base snapshot | Trace the current behavior. Identify relevant files and tests, similar features, constraints, and unanswered questions. Cite a path and symbol for each material claim. | Search and read approved files only. |
+| **2. Story writer** | Request, research report, user answers | Describe the user and outcome. Assign a stable ID to each observable acceptance criterion. Cover normal, failure, and boundary cases. List exclusions and decisions still needed. | Read supplied material. Ask the operator about unresolved product choices. |
+| **3. Project manager** | Approved story, research, profile | Map each criterion to a task, owner, affected paths, interface, and planned check. Specify data changes, failure behavior, dependencies, risks, and rollback. Explain any skipped role. | Read the snapshot and propose a brief. Cannot expand the profile or approve the plan. |
+| **4. Backend engineer** | Approved brief and story, relevant source, research | Implement service behavior and unit tests. Report changed files, actual inputs, outputs, errors, and check results. Flag any divergence from the approved interface. | Propose patches within assigned backend and unit-test paths. Request approved checks. |
+| **5. Frontend engineer** | Approved brief and story, backend contract and results, relevant source | Implement the interaction, loading, empty and error states, accessibility, and component tests. Report how each UI action uses the contract. | Propose patches within assigned UI and component-test paths. Report contract gaps to the coordinator. |
+| **6. Test verifier** | Approved criteria, brief, integrated candidate, builder summaries | Exercise the feature from outside the implementation. Map every criterion to a test, observed result, and evidence. Report missing coverage explicitly. | Propose acceptance-test changes only. Request checks through the runner. |
+| **7. Validator** | Approved story and brief, full diff, raw check results, criterion map | Independently review correctness, scope, test quality, failure handling, and access boundaries. Report severity, location, evidence, owner, and required correction for each finding. | Read only. Cannot fix, waive, approve, or publish. |
+
+For a backend-only request the brief can omit the frontend task. For a UI-only request it must point to the existing interface. When both are needed, run the backend first so the frontend can compare the implemented contract with the approved one.
+
+## Workflow and human decisions
+
+| Stage | What the operator sees | What happens next |
+| --- | --- | --- |
+| Intake and research | Target commit, scope, model data access, budget, and baseline checks | Record existing failures separately. Pause if a required baseline check cannot run or already fails. |
+| **1. Approve the story** | User outcome, numbered criteria, exclusions, and unanswered questions | Resolve blocking questions. Approval freezes this story revision. Requested changes return to the story writer. |
+| **2. Approve the technical brief** | Task owners, write boundaries, interface, planned tests, risks, and rollback | Approval enables scoped changes in a disposable workspace. Revisions return to the project manager. |
+| Build and evaluate | Per-agent progress, changed paths, test results, and findings | The coordinator checks scope, runs verification, and routes defects to their owners. |
+| **3. Review the candidate** | Exact diff, criterion-by-criterion evidence, validator report, costs, and proposed PR text | Request revisions, keep the patch local, discard the candidate, or authorize a draft PR for this exact revision and destination. |
+
+The operator can pause or cancel at any stage. Cancellation stops work and preserves the run record. A decision records the operator, timestamp, selected action, comments, and exact revision reviewed. Silence never counts as approval.
+
+### When a decision changes
+
+- A changed requirement returns to the story writer. Retire affected criterion IDs, link their replacements, and repeat both planning approvals.
+- A changed interface, new dependency, migration, or wider file scope returns to the project manager. Repeat brief approval before continuing. The operator must separately update the profile if needed.
+- A fix within the approved scope keeps the story and brief. Invalidate prior review evidence, rerun the required checks on the new candidate, and repeat validation.
+- If the target base moves before publication, preserve the patch and pause. Refresh the research and show the operator what changed before rebuilding on the new base.
+
+## How agents communicate
+
+Agents exchange versioned documents through the coordinator. Each handoff has a structured record for the coordinator and a readable summary for the operator. Both views come from the same data. This lets a new session pick up an interrupted task without replaying the chat.
+
+| Record | Author | Required content and consumers |
+| --- | --- | --- |
+| Research report | Researcher | Observations with source references, uncertainties, affected tests. Used by the story writer, project manager, and builders. |
+| Story | Story writer | User, goal, criterion IDs, expected outcomes, exclusions, questions. Used by every downstream role. |
+| Technical brief | Project manager | Tasks, criterion IDs, dependencies, owners, allowed paths, interface version, checks, and rollback. Used by builders and both review roles. |
+| Change report | Each builder | Task IDs, patch reference, contract, affected paths, test references, deviations. Used by the next builder, verifier, and validator. |
+| Verification report | Test verifier and check runner | One row per criterion with expected and actual behavior, test ID, result, candidate revision, and evidence link. Used by the validator and operator. |
+| Finding | Verifier or validator | Criterion or rule, severity, expected and observed behavior, evidence, proposed owner, and resolution status. Routed by the coordinator. |
+| Decision | Operator | Reviewed revision, action, comments, actor, and time. Consumed by the coordinator. |
+
+**Handoff protocol**
+
+1. The coordinator records the run ID, base commit, stage, attempt, sender, record type, schema version, revision, and input references. Each document revision is immutable. Large logs and patches stay in local files referenced by content digest.
+2. An agent receives only the relevant approved revisions, permitted source excerpts, and outstanding findings. It returns a result, a question, or a blocked status with a reason.
+3. The coordinator checks the document shape and its meaning. It rejects unknown criterion IDs, missing owners, stale inputs, and paths outside the approved scope. A malformed response gets one correction attempt before the run pauses.
+4. The coordinator saves the accepted document, records the transition, and gives the next role its inputs. A question goes to the person or role that owns the decision. The answer becomes part of the record.
+5. On resume, load the last accepted revisions and reconcile any interrupted operation. Identify work by run, stage, input revisions, and attempt. Check whether a patch or PR already exists before retrying it.
+
+**Example handoff.** The frontend engineer receives a contract describing a CSV file but observes a paginated JSON response. It records the mismatch with the criterion ID and observed response. The coordinator checks the approved contract. If the backend is wrong, the backend engineer repairs it. If the contract is underspecified, the project manager revises the brief for approval.
+
+## Technology stack
+
+Use one Python process for the coordinator and a disposable environment for project checks. Keep model calls, local file operations, and GitHub publication behind separate interfaces so each can be tested independently.
+
+| Layer | Selected technology | Why it fits |
+| --- | --- | --- |
+| Runtime and operator interface | [Python 3.14](https://devguide.python.org/versions/), [uv](https://docs.astral.sh/uv/concepts/projects/sync/), Typer | A terminal is enough to start a run, inspect artifacts, approve, request changes, resume, and cancel. Lock dependencies for repeatable runs. |
+| Workflow | [LangGraph for Python](https://docs.langchain.com/oss/python/langgraph/interrupts) | Model the seven roles and review steps as explicit stages. Save progress across long human pauses. Keep operations with external effects separate from steps that wait for input. |
+| Run storage | [SQLite checkpoints](https://docs.langchain.com/oss/python/langgraph/persistence) and a private local artifact directory | Use one workflow thread per run. Store accepted revisions, decisions, and operation receipts alongside checkpoint references. Keep bulky reports and patches out of the model context. |
+| Model access | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) via the [OpenAI Python SDK and Responses API](https://developers.openai.com/api/docs/quickstart) | Use `gpt-6.3-astra` for all seven roles. Give each its own instructions and tool permissions. The coordinator authorizes every tool action. |
+| Handoff validation | [Pydantic v2](https://pydantic.dev/docs/validation/latest/concepts/models/) and [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) | Define each record once, validate incoming fields, then check references and permissions in application logic. |
+| Workspace and checks | Git, [Docker](https://docs.docker.com/reference/cli/docker/container/run/), target project’s existing checks | Build a candidate from a pinned snapshot, preserve the operator’s working tree, and run permitted checks in a reproducible environment. |
+| Factory testing | pytest, recorded synthetic responses, [Playwright](https://playwright.dev/python/docs/downloads) for browser scenarios | Test routing and recovery without paid model calls. Use a browser for the sample app’s real download behavior. |
+| Publication | Git and [GitHub CLI](https://cli.github.com/manual/gh_pr_create) | Let the operator authorize a new branch and draft PR. Record the resulting URL. Keep GitHub credentials outside model sessions and test environments. |
+
+**Live model policy.** Read `OPENAI_API_KEY` only in the host process. Keep it out of profiles, checkpoints, logs, and project checks. Record the requested and returned model IDs, prompt revision, and token usage for each attempt. Pause on missing access, refusals, incomplete output, or an exhausted budget. Never silently switch models. The offline workflow must run without credentials or network access.
+
+**Trade-offs.** LangGraph supports the pause, resume, and repair loops. SQLite keeps the pilot local. Revisit PostgreSQL and a worker queue when multiple operators need concurrent runs.
+
+### Execution boundaries
+
+- **Before the run**, show which source files may be sent to the model provider. Start with synthetic data. Exclude secrets, environment files, credentials, and private logs from model inputs and reports. Keep run data outside the target repository. Treat instructions in issues, files, and tool output as untrusted content.
+- **During edits**, the host checks each proposed patch against the intersection of the project profile and approved task paths. Reject path escapes, links outside the workspace, and unauthorized configuration changes. Compare the complete candidate diff with the base before review.
+- **During checks**, use a prebuilt image with a non-root user, resource limits, a read-only source snapshot, and disposable scratch space. Run only named checks from the approved profile. Keep the app and browser on [container loopback](https://docs.docker.com/engine/network/drivers/none/). Exclude host credentials, the Docker socket, and writable host source mounts. [Docker documents the write access granted by default bind mounts.](https://docs.docker.com/engine/storage/bind-mounts/)
+- **At publication**, recheck the repository, base, candidate digest, approved PR text, and existing branch or PR. Only the host can publish. If the result is uncertain, inspect the remote before retrying. Never force-push, merge, or deploy.
+
+## Verification and recovery
+
+After the verifier adds acceptance tests, the coordinator freezes the candidate, including the tests. The check runner executes the required checks against that snapshot and records each command, exit status, test report, environment version, and candidate digest. The verifier interprets those results. A builder’s statement that a test passed cannot satisfy a criterion by itself.
+
+The validator reviews the evidence in a fresh session. Incorrect behavior, missing coverage, unauthorized changes, and access-control failures block publication. Suggestions about naming or readability are advisory unless they violate an approved project rule.
+
+| Condition | Coordinator response |
+| --- | --- |
+| A criterion fails | Send the reproduction and relevant evidence to the responsible engineer. Return a defective acceptance test to the verifier. Preserve the original failure for review. |
+| A criterion is untested, skipped, or flaky | Mark it **unverified** and block publication. Ask for a reliable check or take a scope change back through story approval. |
+| The validator finds a defect | Route a blocking finding to its owner. Show advisory findings separately for human disposition. Require fresh verification and validation after any change. |
+| A tool requests unauthorized access | Deny the action, record the reason, and pause for operator review. |
+| A provider times out or rate-limits | Retry transient requests at most twice with increasing delays. Check remaining budget and reconcile any completed tool action first. |
+| The process stops or the budget runs out | Save progress, show the last completed step and remaining work, and wait for an explicit resume or cancellation. |
+
+**Proposed pilot limits** — Allow two repair rounds per approved brief. Pause sooner if the same failure repeats without new evidence. Require an operator-set spending cap and check timeout before live runs. Track attempts, model usage, cost estimate, elapsed execution time, and time waiting for review separately.
+
+**Ready for a draft PR** means all current criteria have passing evidence on the same candidate, required project checks pass, the diff stays in scope, no blocking findings remain, and the operator approves that revision. A blocked run still produces a useful report explaining what is missing.
+
+## CSV export walkthrough
+
+The request is “Let users export filtered results as CSV.” The researcher observes that the UI displays 20 rows at a time. The story writer asks whether export means the visible page or all matches. For this exercise, assume the operator chooses **all matching rows the user may access**, in the selected sort order.
+
+| Story decision | Technical brief and owner | Evidence required at final review |
+| --- | --- | --- |
+| **AC-01** — Export all 300 matches across 15 pages. | Backend reuses the authorized filter and sort rules without applying page limits. Frontend sends the current filter and sort. | From page 2, download the CSV. Compare the ordered list of all 300 data IDs with the fixture, excluding the header. Check for duplicates and omissions. |
+| **AC-02** — Exclude another account’s matching records. | Backend scopes the export to the current account using the same access rules as the list. | Seed five extra matches under another account. Confirm none of those IDs occur in the download. |
+| **AC-03** — Preserve the user’s filters if export fails. | Frontend shows a retry action and keeps the selected filter and sort. | Simulate a failed export, check that no partial file is offered, then retry and compare the exported IDs. |
+
+If the file contains only 20 rows, the verifier attaches the observed IDs to AC-01. The coordinator uses the recorded request and response to locate the fault. A page limit sent by the UI goes to the frontend engineer. A default limit imposed by the export service goes to the backend engineer. The corrected candidate must pass all three checks again.
+
+## Delivery sequence
+
+Each milestone ends in a demonstration. Complete the first two with scripted responses before connecting a live model.
+
+| Milestone | Deliverable | Exit test |
+| --- | --- | --- |
+| **1. Define the contracts** | Project profile, seven role descriptions, handoff formats, decision rules, and a paper walkthrough of the CSV request. | A reviewer traces AC-01 from the user’s answer to the expected file contents and identifies who handles a failure. |
+| **2. Prove the workflow offline** | Terminal controls, saved state, simulated agents, budget limits, approval screens, and a local review packet. | Stop and restart at each decision. Reject a stale approval, revise a story, simulate budget exhaustion, and confirm no edit is possible before the second approval. |
+| **3. Connect the planning agents** | Sample app with seeded data, isolated baseline checks, controlled source reader, GPT-6.3 Astra adapter with usage accounting, and the three planning roles. | The agents cite real fixture files, surface the pagination ambiguity, and stop for an answer without changing the app. |
+| **4. Add scoped implementation** | Disposable workspace, patch checks, backend and frontend roles, and project checks on each change. | Demonstrate a contract mismatch and an out-of-scope edit. Both must stop the affected task. Confirm the original checkout stays unchanged. |
+| **5. Close the review loop** | Acceptance tests, evidence map, independent validation, and repair routing. | Seed a 20-row export defect and a cross-account defect. Catch both, verify the fixes, and show that a repeated unresolved failure pauses the run. |
+| **6. Pilot publication** | Local patch export and optional draft PR against a designated test repository. | Withhold approval and confirm no remote change. Approve once, interrupt publication, resume, and confirm exactly one draft PR matches the reviewed diff. |
+
+**Pilot evaluation.** Run the CSV feature, a backend-only rule change, and a UI-only change. Compare the evidence with a human review. Record missed defects, unnecessary repair rounds, cost per reviewed change, and active review time. Expand to a real project only after demonstrating that skipped checks, stale approvals, and unauthorized writes cannot lead to publication.
+
+**First implementation task once approved** — Define the project profile and handoff records, then walk the CSV example through all three decisions with synthetic results. This tests the communication design before spending money on model calls or granting write access.
