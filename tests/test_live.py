@@ -31,7 +31,8 @@ def test_live_planning(tmp_path, monkeypatch):
         ("brief", ("approve",)),
     ):
         packet = json.loads(invoke("show", run_id, "--json"))
-        assert packet["gate"] == gate, packet["run"]["pilot"]["attempts"]
+        last = packet["run"]["pilot"]["attempts"][-1]
+        assert packet["gate"] == gate, (last["role"], last["problem"])
         invoke("decide", run_id, packet["ticket"], *args)
     run = json.loads(invoke("show", run_id, "--json"))["run"]
     assert run["stage"] == "planned"
@@ -41,4 +42,7 @@ def test_live_planning(tmp_path, monkeypatch):
         "project-manager",
     ]
     assert all(a["usage"]["input_tokens"] > 0 for a in run["pilot"]["attempts"])
+    children = {a["subagent_id"] for a in run["pilot"]["attempts"]}
+    assert len(children) == 3 and None not in children
+    assert all(a["persona_revision"] for a in run["pilot"]["attempts"])
     assert baseline.read_sample() == before

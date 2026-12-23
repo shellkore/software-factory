@@ -20,7 +20,7 @@ Keep merge, deployment, production access, concurrent feature work, a hosted das
 
 ## Who does what
 
-The coordinator is ordinary application logic. It chooses the next step, provides the permitted tools, records decisions, and checks results. Each agent starts a fresh session with a role, a task, and a specific set of inputs. One model can perform all seven roles.
+Codex orchestrates live work with [custom subagents](https://developers.openai.com/codex/subagents/). Each [TOML persona](../.codex/agents/) defines its name, description, developer instructions, model, and reasoning effort. The parent sets the tool permissions. LangGraph tracks which stages human decisions authorize and persists checkpoints in SQLite. Python validates the resulting handoffs.
 
 | Agent | Receives | Responsibility and required output | Authority |
 | --- | --- | --- | --- |
@@ -79,14 +79,14 @@ Agents exchange versioned documents through the coordinator. Each handoff has a 
 
 ## Technology stack
 
-Use one Python process for the coordinator and a disposable environment for project checks. Keep model calls, local file operations, and GitHub publication behind separate interfaces so each can be tested independently.
+Use a local Codex parent for each assignment and a disposable environment for project checks. Keep delegation, validation, local file operations, and GitHub publication separate so each can be tested independently.
 
 | Layer | Selected technology | Why it fits |
 | --- | --- | --- |
 | Runtime and operator interface | [Python 3.14](https://devguide.python.org/versions/), [uv](https://docs.astral.sh/uv/concepts/projects/sync/), Typer | A terminal is enough to start a run, inspect artifacts, approve, request changes, resume, and cancel. Lock dependencies for repeatable runs. |
-| Workflow | [LangGraph for Python](https://docs.langchain.com/oss/python/langgraph/interrupts) | Model the seven roles and review steps as explicit stages. Save progress across long human pauses. Keep operations with external effects separate from steps that wait for input. |
+| Orchestration | Codex subagents and [LangGraph checkpoints](https://docs.langchain.com/oss/python/langgraph/interrupts) | Codex delegates to one named agent per authorized stage. LangGraph saves progress and pauses for human input. |
 | Run storage | [SQLite checkpoints](https://docs.langchain.com/oss/python/langgraph/persistence) and a private local artifact directory | Use one workflow thread per run. Store accepted revisions, decisions, and operation receipts alongside checkpoint references. Keep bulky reports and patches out of the model context. |
-| Model access | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) via [local Codex CLI](https://developers.openai.com/codex/cli/) | Start one ephemeral `codex exec` process per role with the existing ChatGPT sign-in. Request `gpt-6.3-astra` explicitly and apply role-specific instructions. |
+| Model access | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) via [local Codex CLI](https://developers.openai.com/codex/cli/) | Start an ephemeral `codex exec` parent with the existing ChatGPT sign-in. Register the selected role for that invocation and give the child its own context. |
 | Handoff validation | [Pydantic v2](https://pydantic.dev/docs/validation/latest/concepts/models/) and Codex JSON Schema output | Supply a schema for each worker. Check the response, source references, criterion IDs, paths, and task owners before accepting the handoff. |
 | Workspace and checks | Git, [Docker](https://docs.docker.com/reference/cli/docker/container/run/), target project’s existing checks | Build a candidate from a pinned snapshot, preserve the operator’s working tree, and run permitted checks in a reproducible environment. |
 | Factory testing | pytest, recorded synthetic responses, [Playwright](https://playwright.dev/python/docs/downloads) for browser scenarios | Test routing and recovery without paid model calls. Use a browser for the sample app’s real download behavior. |
@@ -100,7 +100,9 @@ Use one Python process for the coordinator and a disposable environment for proj
 2. Start the researcher with the verified sample. Require references to the list and HTML rendering functions. Pause for the operator to choose all matching rows or only the visible page. This clarification precedes story approval.
 3. Give the story writer the decision and research report. Verify the three criterion IDs and selected row count. Ask the operator to approve the story. Changing scope retires the original row-count criterion.
 4. Give the project manager the approved story, observations, sample, and file assignments. Validate the proposed tasks against the profile. Approval ends the pilot in `planned`. The implementation roles remain disabled in live runs until milestone 4.
-5. Keep a local record of attempts, requested model, prompt revision, token counts, and any returned model ID. The CLI can omit model metadata. Reject an explicit mismatch and pause for incomplete, invalid, or failed results. Never switch models automatically.
+5. Record the child thread ID, persona revision, requested model, prompt revision, and available usage and model metadata. Reject an explicit model mismatch. Require a completed native delegation and a matching task reference from the child configuration. Pause for incomplete, invalid, or failed results. Never switch models automatically.
+
+The pilot runs from a temporary directory. It validates the selected project TOML and registers a temporary Codex role configuration for that session only. This keeps the parent independent of project discovery and leaves global settings untouched. Backend and frontend task records retain their existing IDs, `backend` and `frontend`, which map to `backend-engineer` and `frontend-engineer` respectively.
 
 The [terminal walkthrough](../README.md#run-the-three-local-planning-agents) covers setup, authentication, and the opt-in acceptance test. The live pilot uses a fixed CSV example and a per-run attempt budget. Support for arbitrary repositories comes later.
 

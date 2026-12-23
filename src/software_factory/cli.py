@@ -13,7 +13,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from langsmith import tracing_context
 
-from . import baseline, codex, demo, planning
+from . import baseline, codex, demo, personas, planning
 from .contracts import Decision, Role
 from .workflow import Run, workflow
 
@@ -131,6 +131,18 @@ def preflight(timeout: int):
         raise typer.BadParameter(str(error)) from error
     typer.echo(f"{report.tests} baseline checks passed | snapshot {report.snapshot}")
     return report
+
+
+@app.command()
+def agents():
+    """Validate and list the seven project personas without starting Codex."""
+    try:
+        for role in Role:
+            persona = personas.load_persona(role)
+            mode = "live planning" if role in codex.OUTPUTS else "defined"
+            typer.echo(f"{persona.name} | {mode} | {persona.model} | {persona.revision[:12]}")
+    except baseline.Blocked as error:
+        raise typer.BadParameter(str(error)) from error
 
 
 @app.command("baseline")

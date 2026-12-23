@@ -3,13 +3,14 @@
 import json
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 from shutil import copytree
 
 import pytest
 from typer.testing import CliRunner
 
-from software_factory import baseline, codex, demo, planning
+from software_factory import baseline, codex, demo, personas, planning
 from software_factory.cli import app
 from software_factory.contracts import MODEL, Research, Role
 
@@ -19,9 +20,24 @@ def process(*events, returncode=0):
     return subprocess.CompletedProcess(["codex"], returncode, stdout=data, stderr=b"")
 
 
-def response(text):
+def response(text, cwd=None):
+    if cwd:
+        (layer,) = Path(cwd).glob("*.toml")
+        instructions = tomllib.loads(layer.read_text(encoding="utf-8"))["developer_instructions"]
+        reference = re.search(r'task reference "([a-f0-9]{32})"', instructions).group(1)
+        text = json.dumps(json.loads(text) | {"task_reference": reference})
     return process(
         {"type": "thread.started"},
+        {
+            "type": "item.completed",
+            "item": {
+                "type": "collab_tool_call",
+                "tool": "spawn_agent",
+                "status": "completed",
+                "receiver_thread_ids": ["child-1"],
+            },
+        },
+        {"type": "item.completed", "item": {"type": "sub_agent_activity", "kind": "completed"}},
         {"type": "item.completed", "item": {"type": "agent_message", "text": text}},
         {"type": "turn.completed", "usage": {"input_tokens": 42, "output_tokens": 21}},
     )
@@ -60,7 +76,19 @@ def test_local_agent_handoffs_and_isolation(monkeypatch, run_cli):
             assert json.loads(kwargs["input"]) == baseline.read_sample()
             return subprocess.CompletedProcess(args, 0, stderr=b"Ran 3 tests in 0.01s\nOK\n")
         assert args[:4] == ["codex", "exec", "--model", MODEL]
-        assert "--ephemeral" in args and "--no-subagents" in args and "read-only" in args
+        assert "--ephemeral" in args and "--subagents" in args and "read-only" in args
+        role = (Role.RESEARCHER, Role.WRITER, Role.MANAGER)[len(turns)]
+        persona = personas.load_persona(role)
+        layer = Path(kwargs["cwd"]) / f"{persona.name}.toml"
+        assert (
+            f"agents.{persona.name}.config_file={json.dumps(str(layer), ensure_ascii=False)}"
+            in args
+        )
+        assert (
+            persona.developer_instructions
+            in tomllib.loads(layer.read_text(encoding="utf-8"))["developer_instructions"]
+        )
+        assert persona.developer_instructions.encode() not in kwargs["input"]
         assert not kwargs.get("shell") and "OPENAI_API_KEY" not in kwargs["env"]
         assert not Path(kwargs["cwd"]).is_relative_to(Path.cwd())
         schema = json.loads(Path(args[args.index("--output-schema") + 1]).read_text())
@@ -69,17 +97,17 @@ def test_local_agent_handoffs_and_isolation(monkeypatch, run_cli):
         turns.append(schema["title"])
         if len(turns) == 1:
             assert payload["source"] == baseline.read_sample()
-            return response(research().model_dump_json())
+            return response(research().model_dump_json(), kwargs["cwd"])
         assert payload["operator_scope"] == "page"
         story = demo.write("page", None)
         if len(turns) == 2:
             assert "source" not in payload
-            return response(story.model_dump_json())
+            return response(story.model_dump_json(), kwargs["cwd"])
         assert payload["story-writer"]["criteria"][0]["id"] == "AC-01"
         brief = demo.plan(story, "page").model_dump(mode="json")
         for task in brief["tasks"]:
             task["paths"] = [planning.ASSIGNMENTS[task["owner"]][0]]
-        return response(json.dumps(brief))
+        return response(json.dumps(brief), kwargs["cwd"])
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     result = run_cli("plan", "--budget", "3")
@@ -103,6 +131,11 @@ def test_local_agent_handoffs_and_isolation(monkeypatch, run_cli):
     assert run["stage"] == "planned" and len(run["history"]) == 3
     assert run["history"][-1]["inputs"] == [1, 2]
     assert run["pilot"]["attempts"][-1]["usage"]["output_tokens"] == 21
+    assert run["pilot"]["attempts"][-1]["subagent_id"] == "child-1"
+    assert (
+        run["pilot"]["attempts"][-1]["persona_revision"]
+        == personas.load_persona(Role.MANAGER).revision
+    )
     assert "must-never-be-forwarded" not in json.dumps(run)
 
 
@@ -132,8 +165,13 @@ def test_invalid_results_preserve_usage_and_require_explicit_retry(monkeypatch, 
         "check",
         lambda _: baseline.Baseline(snapshot=baseline.DIGEST, image=baseline.IMAGE, tests=3),
     )
-    outputs = iter([response("invalid"), response(research().model_dump_json())])
-    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: next(outputs))
+    outputs = iter(["invalid", research().model_dump_json()])
+
+    def fake_run(*args, **kwargs):
+        text = next(outputs)
+        return response(text, kwargs["cwd"] if text != "invalid" else None)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
     result = run_cli("plan", "--budget", "1")
     rid = re.search(r"LOCAL CODEX \| (\w+)", result).group(1)
 
@@ -157,6 +195,10 @@ def test_invalid_results_preserve_usage_and_require_explicit_retry(monkeypatch, 
         process({"type": "turn.completed", "model": "other"}),
         process({"type": "turn.completed"}),
         process({"type": "item.completed", "item": {"type": "agent_message", "text": "partial"}}),
+        process(
+            {"type": "item.completed", "item": {"type": "agent_message", "text": "parent only"}},
+            {"type": "turn.completed"},
+        ),
     ],
 )
 def test_no_fallback_on_bad_events(proc):

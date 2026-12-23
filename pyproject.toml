@@ -15,8 +15,17 @@ dependencies = [
 factory = "software_factory.cli:app"
 
 [build-system]
-requires = ["uv_build>=0.11,<0.13"]
-build-backend = "uv_build"
+requires = ["hatchling>=1.27,<2"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/software_factory"]
+
+[tool.hatch.build.targets.wheel.force-include]
+".codex/agents" = "software_factory/personas"
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/.codex/agents/*.toml", "/README.md", "/pyproject.toml"]
 
 [dependency-groups]
 dev = ["pytest>=9,<10", "ruff>=0.14,<1"]

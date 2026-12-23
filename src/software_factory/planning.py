@@ -96,6 +96,8 @@ class Pilot(Record):
                 context["source"] = files
                 context["owner_to_file_and_check"] = ASSIGNMENTS
             attempt, text = codex.invoke(role, context, self.timeout)
+            if attempt.problem:
+                raise Blocked(attempt.problem)
             doc = codex.OUTPUTS[role].model_validate_json(text)
             if isinstance(doc, Research):
                 check_research(doc)

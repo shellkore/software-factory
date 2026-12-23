@@ -4,21 +4,28 @@ Software Factory aims to turn a feature request into a reviewable change. Seven 
 
 The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the locally installed Codex CLI with Python 3.14, LangGraph, Pydantic, and SQLite.
 
+## Codex subagents
+
+The seven [project personas](.codex/agents/) are the source of truth for each subagent’s description, instructions, model, and reasoning effort. Edit the corresponding TOML file and run `uv run --locked factory agents` to validate the definitions and see their revision IDs. This command makes no model calls. Source checkouts read the files on each invocation. Rebuild and reinstall a packaged release to pick up changes.
+
+Codex orchestrates each live assignment. It starts the named subagent in a fresh context, waits for its result, and relays the structured response. LangGraph keeps the workflow checkpoint and human decisions between assignments. The factory checks the child completion event and a task reference supplied through the selected persona before accepting a handoff.
+
 ## Run the three local planning agents
 
-Milestone 3 runs the researcher, story writer, and project manager in separate, read-only Codex processes using your existing ChatGPT sign-in. The coordinator, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant planning records to Codex. It has no option to select your own project yet.
+Milestone 3 enables the researcher, story writer, and project manager as read-only Codex subagents using your existing ChatGPT sign-in. The parent, subagents, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant planning records to Codex. It has no option to select your own project yet.
 
 Install [uv](https://docs.astral.sh/uv/), Docker with Linux containers, and a recent [Codex CLI](https://developers.openai.com/codex/cli/) with access to GPT-6.3 Astra. From the repository root, run the following commands.
 
 ```sh
 uv sync --locked
+uv run --locked factory agents
 codex login status
 docker pull python@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
 uv run --locked factory baseline
 uv run --locked factory plan --budget 3 --timeout 120
 ```
 
-The baseline runs three tests in a network-disabled container without mounting the repository. The plan command repeats those checks before starting Codex. The budget counts agent attempts, including failures. The timeout applies to each process in seconds. A complete run without retries takes three Codex turns. No separate API key is required.
+The baseline runs three tests in a network-disabled container without mounting the repository. The plan command repeats those checks before starting Codex. The budget counts assignments, including failed attempts. Each assignment uses a parent and a child, so three assignments can use more than three model turns. The timeout applies to each process in seconds. No separate API key is required.
 
 Follow the commands printed at each stop. Prefix them with `uv run --locked` if your virtual environment is inactive.
 
@@ -34,7 +41,7 @@ On Windows the factory prefers the desktop app's bundled Codex executable when i
 $env:FACTORY_CODEX_BIN = Join-Path (Get-AppxPackage -Name OpenAI.Codex).InstallLocation 'app\resources\codex.exe'
 ```
 
-The default test suite skips live inference. To run the [live acceptance test](tests/test_live.py), set `FACTORY_LIVE_TEST=1` for `uv run --locked pytest -q tests/test_live.py`. It uses a temporary database, scripted decisions, and up to three Codex turns against the bundled sample.
+The default test suite skips live inference. To run the [live acceptance test](tests/test_live.py), set `FACTORY_LIVE_TEST=1` for `uv run --locked pytest -q tests/test_live.py`. It uses a temporary database, scripted decisions, and up to three delegated assignments against the bundled sample.
 
 ## Run the offline walkthrough
 
@@ -68,13 +75,13 @@ Each simulated agent step consumes one budget unit. Revising a story can require
 
 | Agent | What it hands off |
 | --- | --- |
-| Researcher | A map of relevant code, existing behavior, and open questions |
-| Story writer | A user story with testable acceptance criteria |
-| Project manager | A technical brief covering scope, interfaces, and risks |
-| Backend engineer | Service changes, unit tests, and an API contract |
-| Frontend engineer | User-facing changes that follow the agreed contract |
-| Test verifier | A pass, failure, or untested result for each acceptance criterion |
-| Validator | An independent review that links each gap to the responsible agent |
+| [Researcher](.codex/agents/researcher.toml) | A map of relevant code, existing behavior, and open questions |
+| [Story writer](.codex/agents/story-writer.toml) | A user story with testable acceptance criteria |
+| [Project manager](.codex/agents/project-manager.toml) | A technical brief covering scope, interfaces, and risks |
+| [Backend engineer](.codex/agents/backend-engineer.toml) | Service changes, unit tests, and an API contract |
+| [Frontend engineer](.codex/agents/frontend-engineer.toml) | User-facing changes that follow the agreed contract |
+| [Test verifier](.codex/agents/test-verifier.toml) | A pass, failure, or untested result for each acceptance criterion |
+| [Validator](.codex/agents/validator.toml) | An independent review that links each gap to the responsible agent |
 
 ## Human decisions
 
