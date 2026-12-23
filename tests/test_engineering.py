@@ -8,9 +8,9 @@ from datetime import UTC, datetime
 import pytest
 from typer.testing import CliRunner
 
-from software_factory import baseline, codex, demo, engineering, planning
+from software_factory import baseline, codex, demo, engineering, planning, review
 from software_factory.cli import app
-from software_factory.contracts import Decision, Proposal, Role
+from software_factory.contracts import AcceptanceTests, Decision, Finding, Proposal, Review, Role
 from software_factory.workflow import Run
 
 SERVER = """
@@ -31,6 +31,22 @@ def render_results(account, status, page, descending=False):
         return base + f'<a download="results.csv" href="data:text/csv,{url}">Export</a>'
     except RuntimeError:
         return base + '<button onclick="location.reload()">Retry</button>'
+"""
+
+TESTS = """
+import unittest
+from server.results import export_csv
+from web.results import render_results
+from unittest.mock import patch
+
+class ExportTests(unittest.TestCase):
+    def test_export(self):
+        self.assertEqual(len(export_csv('north','open',2).splitlines()),301)
+    def test_account(self):
+        self.assertNotIn('301',export_csv('north','open',2).splitlines())
+    def test_retry(self):
+        with patch('server.results.export_csv',side_effect=RuntimeError):
+            self.assertIn('Retry',render_results('north','open',2))
 """
 
 
@@ -68,8 +84,18 @@ def scripted(role, context, timeout):
     elif role == Role.MANAGER:
         result = brief()
         assert result.interface == context["required_interface"]
+    elif role == Role.VERIFIER:
+        result = AcceptanceTests(path=review.TEST_FILE, content=TESTS)
+    elif role == Role.VALIDATOR:
+        assert context["evidence"]["candidate"] == baseline.digest(context["source"])
+        assert [c["name"] for c in context["evidence"]["checks"]] == list(review.CHECKS)
+        result = Review(findings=())
     else:
-        if role == Role.FRONTEND:
+        if "review" in context:
+            # Both engineers start repairs from the integrated build in this fixture.
+            assert context["frontend"]["candidate"] == baseline.digest(context["source"])
+            assert context["review"]["findings"][0]["owner"] == role
+        elif role == Role.FRONTEND:
             assert context["backend"]["candidate"] == baseline.digest(context["source"])
         result = proposal(role, context["source"])
     return codex.Attempt(role=role, subagent_id=role.value), result.model_dump_json()
@@ -130,6 +156,88 @@ def test_scoped_build_cli(monkeypatch, tmp_path):
     assert baseline.digest(candidate) == run.history[-1].document.candidate
     assert baseline.read_sample() == before
     assert "+def export_csv" in engineering.patch(candidate)
+    cli("verify", rid)
+    packet = json.loads(cli("show", rid, "--json"))
+    assert packet["gate"] == "budget"
+    cli("decide", rid, packet["ticket"], "extend", "--budget", "7")
+    packet = json.loads(cli("show", rid, "--json"))
+    reviewed = Run.model_validate(packet["run"])
+    assert reviewed.ready()
+    assert baseline.digest(review.reviewed_files(reviewed.history)) == reviewed.candidate()
+    cli("decide", rid, packet["ticket"], "approve")
+    assert json.loads(cli("show", rid, "--json"))["run"]["stage"] == "complete"
+
+
+def test_repeat_blocking_finding_stops_repairs(monkeypatch):
+    monkeypatch.setattr(baseline, "run_checks", lambda *a: None)
+    built = decide(approved(monkeypatch)).advance().advance()
+
+    def issue(role, context, timeout):
+        if role != Role.VALIDATOR:
+            return scripted(role, context, timeout)
+        finding = Finding(
+            criterion="AC-03",
+            owner=Role.VERIFIER,
+            severity="blocking",
+            evidence="Retry behavior untested",
+            correction="Test retry",
+        )
+        return codex.Attempt(role=role), Review(findings=(finding,)).model_dump_json()
+
+    monkeypatch.setattr(codex, "invoke", issue)
+    repair = built.model_copy(update={"stage": Role.VERIFIER.value}).advance().advance()
+    assert repair.stage == Role.VERIFIER
+    stopped = repair.advance().advance()
+    assert stopped.waiting == "review" and not stopped.ready()
+    with pytest.raises(ValueError):
+        decide(stopped)
+
+
+@pytest.mark.parametrize("error", [baseline.CheckSkipped, baseline.CheckFailed])
+def test_failed_acceptance_cannot_be_waived_by_validator(monkeypatch, error):
+    def checks(files, *args):
+        if "METHOD='test_retry'" in files.get("_contract.py", ""):
+            raise error("unavailable")
+
+    monkeypatch.setattr(baseline, "run_checks", checks)
+    built = decide(approved(monkeypatch)).advance().advance()
+    repair = built.model_copy(update={"stage": Role.VERIFIER.value}).advance().advance()
+    assert repair.stage == Role.VERIFIER
+    result = repair.latest(Role.VERIFIER).document.results[-1]
+    assert result.result == ("unverified" if error is baseline.CheckSkipped else "fail")
+    assert repair.latest(Role.VALIDATOR).document.findings[0].criterion == result.criterion
+    monkeypatch.setattr(baseline, "run_checks", lambda *a: None)
+    assert repair.advance().advance().ready()
+
+
+@pytest.mark.parametrize("owner", [Role.BACKEND, Role.FRONTEND])
+def test_engineer_repair_requires_fresh_checks_and_review(monkeypatch, owner):
+    monkeypatch.setattr(baseline, "run_checks", lambda *a: None)
+    built = decide(approved(monkeypatch)).advance().advance()
+
+    def issue(role, context, timeout):
+        if role != Role.VALIDATOR:
+            return scripted(role, context, timeout)
+        finding = Finding(
+            criterion="AC-01",
+            owner=owner,
+            severity="blocking",
+            evidence="Incorrect sort",
+            correction="Preserve sort order",
+        )
+        return codex.Attempt(role=role), Review(findings=(finding,)).model_dump_json()
+
+    monkeypatch.setattr(codex, "invoke", issue)
+    repair = built.model_copy(update={"stage": Role.VERIFIER.value}).advance().advance()
+    assert repair.stage == owner
+    monkeypatch.setattr(codex, "invoke", scripted)
+    changed = repair.advance()
+    with pytest.raises(baseline.Blocked, match="Stale verification"):
+        review.reviewed_files(changed.history)
+    reviewed = changed.advance().advance()
+    assert reviewed.ready()
+    assert reviewed.candidate() != repair.candidate()
+    assert changed.latest(owner).revision in reviewed.latest(Role.VERIFIER).inputs
 
 
 @pytest.mark.parametrize(
@@ -180,6 +288,18 @@ def test_isolated_build_and_defects(monkeypatch):
     run = decide(approved(monkeypatch)).advance().advance()
     assert run.stage == "built"
     source = engineering.snapshot(run.history)
+    verified = run.model_copy(update={"stage": Role.VERIFIER.value}).advance().advance()
+    assert verified.ready()
+    skipped = AcceptanceTests(
+        path=review.TEST_FILE,
+        content=TESTS.replace(
+            "    def test_retry", "    @unittest.skip('missing')\n    def test_retry"
+        ),
+    )
+    report = review.verify(
+        skipped, run.profile, run.latest(Role.WRITER).document, brief(), source, "all", 30
+    )
+    assert [row.result for row in report.results] == ["pass", "pass", "unverified"]
     for defect in ("ids[:20]", "ids + [301]"):
         broken = source | {
             engineering.SERVER: source[engineering.SERVER].replace(

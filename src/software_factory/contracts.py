@@ -138,10 +138,20 @@ class Evidence(Record):
     result: Literal["pass", "fail", "unverified"]
 
 
+class CheckResult(Record):
+    name: Text
+    candidate: Text
+    image: Text
+    observation: Text
+    exit_code: int
+
+
 class Verification(Record):
     role: Literal[Role.VERIFIER] = Role.VERIFIER
     candidate: Text
     results: tuple[Evidence, ...]
+    content: str | None = None
+    checks: tuple[CheckResult, ...] = ()
 
     def check_coverage(self, story: Story, candidate: str) -> None:
         ids = [e.criterion for e in self.results]
@@ -155,6 +165,15 @@ class Finding(Record):
     owner: Role
     evidence: Text
     correction: Text
+
+
+class AcceptanceTests(Record):
+    path: Text
+    content: str = Field(min_length=1)
+
+
+class Review(Record):
+    findings: tuple[Finding, ...]
 
 
 class Validation(Record):
@@ -185,3 +204,4 @@ class Decision(Record):
     comment: str = ""
     scope: Scope | None = None
     budget: PositiveInt | None = None
+    candidate: str | None = None

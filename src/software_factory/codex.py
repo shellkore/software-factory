@@ -11,7 +11,17 @@ from uuid import uuid4
 from pydantic import Field, NonNegativeInt
 
 from .baseline import Blocked
-from .contracts import MODEL, Brief, Proposal, Record, Research, Role, Story
+from .contracts import (
+    MODEL,
+    AcceptanceTests,
+    Brief,
+    Proposal,
+    Record,
+    Research,
+    Review,
+    Role,
+    Story,
+)
 from .personas import load_persona
 
 PROMPT_VERSION = "delegation-v1"
@@ -21,6 +31,8 @@ OUTPUTS = {
     Role.MANAGER: Brief,
     Role.BACKEND: Proposal,
     Role.FRONTEND: Proposal,
+    Role.VERIFIER: AcceptanceTests,
+    Role.VALIDATOR: Review,
 }
 
 

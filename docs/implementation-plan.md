@@ -1,10 +1,10 @@
 # Software Factory implementation plan
 
-**Status — stack selected for the first release.** The milestones below describe intended behavior. See the [README](../README.md) for current implementation status.
+**Status — CSV pilot implemented through milestone 6.** The [README](../README.md) covers the local workflow, patch export, and optional draft PR. Publication recovery has been tested with a disposable Git remote and a simulated GitHub API.
 
 The factory should turn a feature request into a reviewable change. A reviewer should be able to select any requirement and find the decision behind it, the files that implement it, the test that exercises it, and the result for the exact revision under review.
 
-The seven roles and three human decisions follow [Ray Fu’s guide](https://www.raycfu.com/guides/software-factory-claude-agents) for the [original Short](https://www.youtube.com/shorts/CVtd7Me_uP4). The first two milestones use deterministic fixtures. Milestone 3 runs the three planning roles through local Codex processes. All seven roles target GPT-6.3 Astra as live support expands.
+The seven roles and three human decisions follow [Ray Fu’s guide](https://www.raycfu.com/guides/software-factory-claude-agents) for the [original Short](https://www.youtube.com/shorts/CVtd7Me_uP4). The first two milestones use deterministic fixtures. The full sample workflow runs all seven roles through local Codex with GPT-6.3 Astra.
 
 [Agent roles](#who-does-what) · [Approvals](#workflow-and-human-decisions) · [Communication](#how-agents-communicate) · [Stack](#technology-stack) · [Recovery](#verification-and-recovery) · [CSV example](#csv-export-walkthrough) · [Milestones](#delivery-sequence)
 
@@ -90,7 +90,7 @@ Use a local Codex parent for each assignment and a disposable environment for pr
 | Handoff validation | [Pydantic v2](https://pydantic.dev/docs/validation/latest/concepts/models/) and Codex JSON Schema output | Supply a schema for each worker. Check the response, source references, criterion IDs, paths, and task owners before accepting the handoff. |
 | Workspace and checks | Git, [Docker](https://docs.docker.com/reference/cli/docker/container/run/), target project’s existing checks | Build a candidate from a pinned snapshot, preserve the operator’s working tree, and run permitted checks in a reproducible environment. |
 | Factory testing | pytest, recorded synthetic responses, [Playwright](https://playwright.dev/python/docs/downloads) for browser scenarios | Test routing and recovery without paid model calls. Use a browser for the sample app’s real download behavior. |
-| Publication | Git and [GitHub CLI](https://cli.github.com/manual/gh_pr_create) | Let the operator authorize a new branch and draft PR. Record the resulting URL. Keep GitHub credentials outside model sessions and test environments. |
+| Publication | Git and [GitHub CLI](https://cli.github.com/manual/gh_api) | Let the operator authorize a new branch and draft PR. Record the resulting URL. Keep GitHub credentials outside model sessions and test environments. |
 
 **Live model policy.** Codex owns authentication. The factory never reads the login store or passes API keys to workers. The coordinator and agents run on the operator’s computer. OpenAI hosts inference and receives the approved inputs. Keep the offline walkthrough available without credentials or model access.
 
@@ -121,6 +121,8 @@ In a build, the host supplies a concrete interface to the project manager and ch
 
 ## Verification and recovery
 
+The sample's `verify` command starts from a saved build. The verifier proposes only `acceptance/test_export.py`. The host runs the original three checks, the fixed export checks and three independent acceptance methods. The validator reviews the resulting tree and the criterion map. The coordinator routes blocking findings to the named engineer or verifier and stops after two repair rounds or an identical unresolved finding.
+
 After the verifier adds acceptance tests, the coordinator freezes the candidate, including the tests. The check runner executes the required checks against that snapshot and records each command, exit status, test report, environment version, and candidate digest. The verifier interprets those results. A builder’s statement that a test passed cannot satisfy a criterion by itself.
 
 The validator reviews the evidence in a fresh session. Incorrect behavior, missing coverage, unauthorized changes, and access-control failures block publication. Suggestions about naming or readability are advisory unless they violate an approved project rule.
@@ -134,9 +136,20 @@ The validator reviews the evidence in a fresh session. Incorrect behavior, missi
 | Codex times out or fails | Record a concise error, pause for an explicit retry, and check the remaining attempt budget before launching another process. |
 | The process stops or the budget runs out | Save progress, show the last completed step and remaining work, and wait for an explicit resume or cancellation. |
 
-**Pilot limits** — Count every worker attempt against the operator’s limit and enforce a process timeout. Report the token counts supplied by Codex. The attempt limit does not correspond to a dollar amount or a subscription quota. For the later repair loop, allow two repair rounds per approved brief. Pause sooner if the same failure repeats without new evidence.
+**Pilot limits** — Count every worker attempt against the operator’s limit and enforce a process timeout. Report the token counts supplied by Codex. The attempt limit does not correspond to a dollar amount or a subscription quota. Allow two repair rounds per approved brief. Pause sooner if the same blocking finding repeats.
 
 **Ready for a draft PR** means all current criteria have passing evidence on the same candidate, required project checks pass, the diff stays in scope, no blocking findings remain, and the operator approves that revision. A blocked run still produces a useful report explaining what is missing.
+
+## Publication pilot
+
+The final review decision records the digest of the source and acceptance tests. The host rechecks the decision, latest handoffs, evidence, and approved paths before exporting or publishing. The [operator walkthrough](../README.md#export-or-publish-a-draft) covers both paths.
+
+- **Local export** writes a unified diff and a private review packet into a new folder. Only the diff belongs in a target checkout.
+- **Draft preview** accepts a designated GitHub test repository with an exact copy of the original three sample files on main. The host constructs the proposed commit in a temporary Git database and displays the destination, base, head, candidate, branch, title, and body.
+- **Publication** requires a second, destination-specific confirmation. The host records it in SQLite, checks existing refs and PRs, pushes the reviewed tree on a new branch, and requests a draft through `gh api`. Agents receive no publication credentials. The factory never merges a PR.
+- **Recovery** repeats the approved command. An existing branch must point to the proposed commit. An existing PR must match the approved draft. A mismatch or changed base stops the operation. A matching draft supplies the receipt URL even if the first response was lost.
+
+The [publication tests](../tests/test_publication.py) use real local Git operations and a simulated GitHub PR endpoint. They exercise the interruption and recovery sequence without creating a public branch or PR. A live GitHub pilot requires a separately designated sample repository.
 
 ## CSV export walkthrough
 

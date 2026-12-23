@@ -20,9 +20,16 @@ def interface(scope: Scope) -> str:
     )
 
 
+def current_build(history: tuple[Handoff, ...]) -> tuple[Handoff, ...]:
+    for index in range(len(history) - 1, -1, -1):
+        if history[index].document.role == Role.MANAGER:
+            return history[index + 1 :]
+    return ()
+
+
 def snapshot(history: tuple[Handoff, ...]) -> dict[str, str]:
     files = baseline.read_sample()
-    for handoff in history:
+    for handoff in current_build(history):
         doc = handoff.document
         if not isinstance(doc, Change):
             continue

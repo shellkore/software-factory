@@ -1,11 +1,11 @@
-"""Checkpointed offline walkthrough and local Codex planning workflow."""
+"""Checkpointed offline walkthrough and local Codex workflow."""
 
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
-from . import demo
+from . import baseline, demo, engineering, review
 from .contracts import (
     Brief,
     Decision,
@@ -86,18 +86,27 @@ class Run(Record):
         if self.stage != "review":
             return False
         report = self.latest(Role.VERIFIER).document
-        review = self.latest(Role.VALIDATOR).document
+        validation = self.latest(Role.VALIDATOR).document
         story = self.latest(Role.WRITER).document
-        assert isinstance(report, Verification) and isinstance(review, Validation)
+        assert isinstance(report, Verification) and isinstance(validation, Validation)
         assert isinstance(story, Story)
         report.check_coverage(story, self.candidate())
         return (
-            review.candidate == report.candidate
+            validation.candidate == report.candidate
+            and (
+                not self.pilot
+                or (
+                    review.checks_passed(report)
+                    and self.latest(Role.VERIFIER).revision in self.latest(Role.VALIDATOR).inputs
+                )
+            )
             and all(e.result == "pass" for e in report.results)
-            and not any(f.severity == "blocking" for f in review.findings)
+            and not any(f.severity == "blocking" for f in validation.findings)
         )
 
     def candidate(self) -> str:
+        if self.pilot:
+            return baseline.digest(review.reviewed_files(self.history))
         return f"{self.id}/simulated-{self.latest(Role.FRONTEND).revision}"
 
     def decide(self, decision: Decision) -> Run:
@@ -129,6 +138,8 @@ class Run(Record):
         elif decision.action == "approve":
             if self.stage == "review" and not self.ready():
                 raise ValueError("Review blocked by failed or missing evidence")
+            if pilot and self.stage == "review":
+                decision = decision.model_copy(update={"candidate": self.candidate()})
             stage = (
                 "planned"
                 if pilot and not pilot.implement and stage == "brief"
@@ -189,7 +200,7 @@ class Run(Record):
             raise ValueError("No agent is authorized to run")
         role = Role(self.stage)
         if self.pilot:
-            if role in (Role.BACKEND, Role.FRONTEND):
+            if role in (Role.BACKEND, Role.FRONTEND, Role.VERIFIER, Role.VALIDATOR):
                 if not (
                     self.pilot.implement
                     and self.approved("story", Role.WRITER)
@@ -207,17 +218,26 @@ class Run(Record):
             )
             if not handoff:
                 return self.model_copy(update={"pilot": pilot})
+            history = (*self.history, handoff)
+            repairing = any(
+                h.document.role == Role.VALIDATOR for h in engineering.current_build(self.history)
+            )
+            stage = {
+                Role.RESEARCHER: "question",
+                Role.WRITER: "story",
+                Role.MANAGER: "brief",
+                Role.BACKEND: Role.VERIFIER.value if repairing else Role.FRONTEND.value,
+                Role.FRONTEND: Role.VERIFIER.value if repairing else "built",
+                Role.VERIFIER: Role.VALIDATOR.value,
+                Role.VALIDATOR: "review",
+            }[role]
+            if role == Role.VALIDATOR:
+                stage = review.next_stage(history)
             return self.model_copy(
                 update={
                     "pilot": pilot,
-                    "history": (*self.history, handoff),
-                    "stage": {
-                        Role.RESEARCHER: "question",
-                        Role.WRITER: "story",
-                        Role.MANAGER: "brief",
-                        Role.BACKEND: Role.FRONTEND.value,
-                        Role.FRONTEND: "built",
-                    }[role],
+                    "history": history,
+                    "stage": stage,
                 }
             )
         inputs: list[int] = []

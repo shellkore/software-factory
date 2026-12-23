@@ -79,7 +79,7 @@ def test_wrong_reference_cannot_be_accepted(monkeypatch):
     assert attempt.problem and not output
 
 
-def test_review_roles_cannot_cross_the_planning_boundary():
-    for role in (Role.VERIFIER, Role.VALIDATOR):
-        with pytest.raises(baseline.Blocked):
-            codex.invoke(role, {}, 1)
+def test_every_role_has_a_codex_output_contract():
+    assert set(codex.OUTPUTS) == set(Role)
+    for role in Role:
+        assert "task_reference" in codex.output_schema(role)["required"]

@@ -1,4 +1,4 @@
-"""Terminal controls for the offline walkthrough and Codex planning pilot."""
+"""Terminal controls for sample planning, builds, verification and draft publication."""
 
 import getpass
 import json
@@ -13,16 +13,22 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from langsmith import tracing_context
 
-from . import baseline, codex, demo, engineering, personas, planning
+from . import baseline, codex, demo, engineering, personas, planning, publication, review
 from .contracts import Decision, Role
 from .workflow import Run, workflow
 
-app = typer.Typer(no_args_is_help=True, help="Run an offline demo or local Codex planning agents.")
+app = typer.Typer(
+    no_args_is_help=True, help="Plan, build, verify and review the sample with local Codex agents."
+)
+
+
+def database() -> Path:
+    return Path(os.environ.get("FACTORY_DB", Path.home() / ".software-factory" / "demo.sqlite3"))
 
 
 @contextmanager
 def session(run_id: str):
-    path = Path(os.environ.get("FACTORY_DB", Path.home() / ".software-factory" / "demo.sqlite3"))
+    path = database()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tracing_context(enabled=False), SqliteSaver.from_conn_string(str(path)) as saver:
         yield workflow(saver), {"configurable": {"thread_id": run_id}}
@@ -86,6 +92,8 @@ def display(graph, config, as_json=False):
                 typer.echo(f"  {line}")
         elif doc.role == Role.VERIFIER:
             typer.echo(f"  {doc.candidate}")
+            for check in doc.checks:
+                typer.echo(f"  {check.name} exit {check.exit_code} | {check.observation}")
             for row in doc.results:
                 typer.echo(f"  {row.criterion} {row.result.upper()} {row.test} - {row.observed}")
         elif doc.role == Role.VALIDATOR:
@@ -102,6 +110,8 @@ def display(graph, config, as_json=False):
             if d.revision == h.revision:
                 typer.echo(f"  [{d.actor} {d.action} {d.gate}] {d.scope or ''} {d.comment}")
 
+    if run.pilot and run.stage in ("review", "complete"):
+        typer.echo(engineering.patch(review.reviewed_files(run.history)), color=False)
     if ticket:
         prefix = f"factory decide {run.id} {ticket}"
         if run.waiting == "question":
@@ -125,6 +135,11 @@ def display(graph, config, as_json=False):
         typer.echo("Brief approved. Planning complete. No target changes or publication.")
     elif run.stage == "built":
         typer.echo(engineering.patch(engineering.snapshot(run.history)), color=False)
+        typer.echo(f"Verify with factory verify {run.id}")
+    elif run.pilot and run.stage == "complete":
+        typer.echo(
+            "Approved for local export. Publishing requires a separate target-specific approval."
+        )
 
 
 def preflight(timeout: int):
@@ -146,7 +161,7 @@ def agents():
             mode = (
                 "live build"
                 if role in (Role.BACKEND, Role.FRONTEND)
-                else ("live planning" if role in codex.OUTPUTS else "defined")
+                else ("live review" if role in (Role.VERIFIER, Role.VALIDATOR) else "live planning")
             )
             typer.echo(f"{persona.name} | {mode} | {persona.model} | {persona.revision[:12]}")
     except baseline.Blocked as error:
@@ -157,6 +172,21 @@ def agents():
 def check_sample(timeout: int = typer.Option(30, min=1)):
     """Run the isolated sample baseline without calling a model."""
     preflight(timeout)
+
+
+@app.command()
+def seed(folder: Path):
+    """Write a clean sample for a separate pilot repository. No remote operations."""
+    try:
+        files = baseline.read_sample()
+        folder.mkdir(parents=True, exist_ok=False)
+        for name, content in files.items():
+            path = folder / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(content.encode())
+    except (OSError, baseline.Blocked) as error:
+        raise typer.BadParameter(str(error)) from error
+    typer.echo(f"Sample {baseline.DIGEST} written to {folder}")
 
 
 @app.command()
@@ -203,6 +233,48 @@ def start(
     with session(run.id) as (graph, config):
         graph.invoke({"run": run.model_dump(mode="json")}, config)
         display(graph, config)
+
+
+@app.command()
+def verify(run_id: str):
+    """Run the test verifier and validator against a finished build."""
+    with session(run_id) as (graph, config):
+        run, snapshot = load(graph, config)
+        if not run.pilot or not run.pilot.implement or run.stage != "built" or snapshot.next:
+            raise typer.BadParameter("Expected a finished build")
+        run = run.model_copy(update={"stage": Role.VERIFIER.value})
+        graph.update_state(config, {"run": run.model_dump(mode="json")}, as_node="operator")
+        graph.invoke(None, config)
+        display(graph, config)
+
+
+@app.command()
+def export(run_id: str, folder: Path):
+    """Write the approved patch and local review packet into a new directory."""
+    with session(run_id) as (graph, config):
+        run, _ = load(graph, config)
+    try:
+        typer.echo(str(publication.export(run, folder)))
+    except (OSError, baseline.Blocked, ValueError) as error:
+        raise typer.BadParameter(str(error)) from error
+
+
+@app.command()
+def publish(run_id: str, repo: str, approve: str | None = None):
+    """Preview a draft PR. Supply the preview digest to publish or resume."""
+    with session(run_id) as (graph, config):
+        run, _ = load(graph, config)
+    try:
+        preview, url = publication.publish(run, publication.Target(repo=repo), database(), approve)
+    except (baseline.Blocked, ValueError) as error:
+        raise typer.BadParameter(str(error)) from error
+    if url:
+        typer.echo(f"Draft PR {url}")
+    else:
+        typer.echo(preview.model_dump_json(indent=2))
+        typer.echo(
+            f"To approve this draft: factory publish {run_id} {repo} --approve {preview.approval}"
+        )
 
 
 @app.command()

@@ -1,18 +1,18 @@
 # Software Factory
 
-Software Factory aims to turn a feature request into a reviewable change. Seven specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
+Software Factory turns a CSV export request into a reviewable patch for a bundled sample application. Seven specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
 
 The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the locally installed Codex CLI with Python 3.14, LangGraph, Pydantic, and SQLite.
 
 ## Codex subagents
 
-The seven [project personas](.codex/agents/) are the source of truth for each subagent’s description, instructions, model, and reasoning effort. Edit the corresponding TOML file and run `uv run --locked factory agents` to validate the definitions and see their revision IDs. This command makes no model calls. Source checkouts read the files on each invocation. Rebuild and reinstall a packaged release to pick up changes.
+All seven [project personas](.codex/agents/) are active in the CSV pilot. They define each subagent’s description, instructions, model, and reasoning effort. Edit the corresponding TOML file and run `uv run --locked factory agents` to validate the definitions and see their revision IDs. This command makes no model calls. Source checkouts read the files on each invocation. Rebuild and reinstall a packaged release to pick up changes.
 
 Codex orchestrates each live assignment. It starts the named subagent in a fresh context, waits for its result, and relays the structured response. LangGraph keeps the workflow checkpoint and human decisions between assignments. The factory checks the child completion event and a task reference supplied through the selected persona before accepting a handoff.
 
 ## Run the local agents
 
-Milestone 3 enables the researcher, story writer, and project manager as read-only Codex subagents using your existing ChatGPT sign-in. The parent, subagents, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant planning records to Codex. It has no option to select your own project yet.
+Use your existing ChatGPT sign-in for local Codex orchestration. The parent, subagents, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant handoffs to Codex. Builds and reviews also send proposed source, tests, diffs, and check results. The pilot does not accept arbitrary projects yet.
 
 Install [uv](https://docs.astral.sh/uv/), Docker with Linux containers, and a recent [Codex CLI](https://developers.openai.com/codex/cli/) with access to GPT-6.3 Astra. From the repository root, run the following commands.
 
@@ -45,13 +45,33 @@ The default test suite skips live inference. To run the [live acceptance test](t
 
 ### Build a candidate with the engineering agents
 
-After setup, use `uv run --locked factory build --budget 5 --timeout 240` for a new run with implementation enabled. The separate `plan` command still ends at brief approval. In a build, approving the brief authorizes both engineering assignments. The five-attempt budget covers one attempt per role.
+After setup, use `uv run --locked factory build --budget 7 --timeout 240` for a new run with implementation enabled. The separate `plan` command still ends at brief approval. In a build, approving the brief authorizes both engineering assignments. Five attempts cover planning and the engineers. Two more cover verification and validation.
 
 The backend engineer proposes a replacement for `server/results.py`. The host checks the exact assigned path, the approved CSV interface, the existing behavior and the exported rows. The frontend engineer receives the checked server snapshot and proposes a change to `web/results.py`. The host repeats the checks and verifies the download and retry behavior in the rendered HTML.
 
 Each check runs in a fresh Docker container using a disposable filesystem. The host keeps accepted content and digests in the run database. The original sample stays unchanged. At `built`, inspect the unified diff with `uv run --locked factory show RUN_ID`. A failed check pauses the affected assignment. Review the problem before retrying or extending the budget.
 
 Set `FACTORY_DOCKER_TEST=1` for the isolated regression tests without inference. Set `FACTORY_LIVE_BUILD=1` for the five-agent version of the live test.
+
+### Verify and approve
+
+Run `uv run --locked factory verify RUN_ID` after the build. The test verifier proposes a single acceptance test module. The host checks the final tree, runs each test in its own container, and gives an independent validator the diff, source, and results. The candidate digest covers the implementation and acceptance tests together.
+
+Blocking findings go back to their owners for up to two repair rounds. The same unresolved finding stops the loop. Earlier results stay in the checkpoint history. A budget pause needs an explicit extension before further Codex calls. At review, inspect the complete diff and the result for every requirement. The printed approve command binds the decision to the checked candidate. This step has no remote effects.
+
+Set `FACTORY_LIVE_REVIEW=1` for `uv run --locked pytest -q tests/test_live.py` to exercise all seven personas and local export with scripted decisions on a temporary sample. This allows up to 13 Codex assignments including repairs. It never publishes to GitHub.
+
+### Export or publish a draft
+
+After review approval, `uv run --locked factory export RUN_ID NEW_FOLDER` writes a Git-compatible `candidate.patch` and a local `review.json` record. Keep that record private because it includes local usernames, comments, and run history. The command refuses to overwrite an existing folder.
+
+The optional draft PR pilot requires Git and an authenticated [GitHub CLI](https://cli.github.com/). Set `FACTORY_GH_BIN` to the executable path if `gh` is outside PATH. Use a **separate test repository** whose main branch contains exactly the three unchanged sample files. To prepare those files locally, run `uv run --locked factory seed NEW_FOLDER`. Initialize that folder as the pilot repository keeping the normalized LF contents. Do not point publication at the factory’s own repository.
+
+1. Run `uv run --locked factory publish RUN_ID OWNER/REPO` to fetch and check main and preview the branch, commit, title and body. The preview writes nothing remotely.
+2. Review the destination and proposal. Only the printed command with `--approve DIGEST` can push the candidate branch and open one draft PR. A changed base, different destination, conflicting branch or mismatched draft stops publication.
+3. If interrupted, repeat the same approved command. It checks existing remote state and records the matching PR URL in SQLite. It never force-pushes, merges or deploys.
+
+The publication tests use a disposable Git remote and a simulated GitHub endpoint. They cover a lost response after PR creation, replay, branch conflicts, modified evidence, and patch application on LF and CRLF checkouts.
 
 ## Run the offline walkthrough
 
@@ -98,10 +118,6 @@ Each simulated agent step consumes one budget unit. Revising a story can require
 1. **Approve the story.** Does it describe the right outcome? Resolve ambiguity before planning.
 2. **Approve the technical brief.** Check the proposed interfaces and scope before either engineer changes files.
 3. **Review the evidence.** Send gaps back to the responsible agent and repeat the affected checks. Decide whether to open a pull request.
-
-## Next milestone
-
-The next step is independent verification before publication. See the [delivery sequence](docs/implementation-plan.md#delivery-sequence) for the scope and exit tests.
 
 ## Inspiration
 

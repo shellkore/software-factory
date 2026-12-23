@@ -1,20 +1,22 @@
-"""Read-only planning for the bundled CSV application."""
+"""Validated agent handoffs for the bundled CSV application."""
 
 import re
 from typing import Self
 
 from pydantic import PositiveInt
 
-from . import baseline, codex, engineering
+from . import baseline, codex, engineering, review
 from .baseline import Baseline, Blocked
 from .codex import Attempt
 from .contracts import (
+    AcceptanceTests,
     Brief,
     Handoff,
     ProjectProfile,
     Proposal,
     Record,
     Research,
+    Review,
     Role,
     Scope,
     Story,
@@ -108,23 +110,47 @@ class Pilot(Record):
                 context["owner_to_file_and_check"] = ASSIGNMENTS
                 if self.implement:
                     context["required_interface"] = engineering.interface(scope)
-            elif role in (Role.BACKEND, Role.FRONTEND):
+            elif role in (Role.BACKEND, Role.FRONTEND, Role.VERIFIER, Role.VALIDATOR):
                 brief = current[Role.MANAGER]
+                current = {
+                    k: v
+                    for k, v in current.items()
+                    if k in (Role.RESEARCHER, Role.WRITER, Role.MANAGER)
+                    or v.revision > brief.revision
+                }
                 check_tasks(brief.document, project, current[Role.WRITER].document)
                 inputs.append(brief.revision)
                 files = engineering.snapshot(history)
                 context.update(
                     source=files,
                     approved_brief=brief.document.model_dump(mode="json"),
-                    assigned_file=ASSIGNMENTS[role][0],
                 )
-                if role == Role.FRONTEND:
-                    backend = current[Role.BACKEND]
-                    backend.document.check_scope(brief.document)
-                    inputs.append(backend.revision)
-                    context["backend"] = backend.document.model_dump(
+                if role in ASSIGNMENTS:
+                    context["assigned_file"] = ASSIGNMENTS[role][0]
+                for owner in (Role.BACKEND, Role.FRONTEND):
+                    if owner not in current:
+                        continue
+                    change = current[owner]
+                    change.document.check_scope(brief.document)
+                    inputs.append(change.revision)
+                    context[owner.value] = change.document.model_dump(
                         mode="json", exclude={"content"}
                     )
+                if role == Role.VALIDATOR:
+                    files = review.reviewed_files(history)
+                    report = current[Role.VERIFIER]
+                    inputs.append(report.revision)
+                    context.update(
+                        source=files,
+                        diff=engineering.patch(files),
+                        evidence=report.document.model_dump(mode="json", exclude={"content"}),
+                    )
+                elif Role.VALIDATOR in current:
+                    prior = current[Role.VALIDATOR]
+                    inputs.append(prior.revision)
+                    context["review"] = prior.document.model_dump(mode="json")
+                    if role == Role.VERIFIER:
+                        context["previous_tests"] = current[Role.VERIFIER].document.content
             attempt, text = codex.invoke(role, context, self.timeout)
             if attempt.problem:
                 raise Blocked(attempt.problem)
@@ -148,6 +174,18 @@ class Pilot(Record):
                 doc = engineering.accept(
                     role, doc, project, brief.document, scope, files, self.timeout
                 )
+            elif isinstance(doc, AcceptanceTests):
+                doc = review.verify(
+                    doc,
+                    project,
+                    current[Role.WRITER].document,
+                    brief.document,
+                    files,
+                    scope,
+                    self.timeout,
+                )
+            elif isinstance(doc, Review):
+                doc = review.validate(doc, report.document, current[Role.WRITER].document, files)
             handoff = Handoff(revision=len(history) + 1, inputs=tuple(inputs), document=doc)
         except (Blocked, ValueError) as exc:
             reason = (

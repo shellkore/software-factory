@@ -25,6 +25,14 @@ class Blocked(Exception):
     """Only operator-safe messages, never raw subprocess output."""
 
 
+class CheckFailed(Blocked):
+    """A check ran without a passing result."""
+
+
+class CheckSkipped(CheckFailed):
+    """The test harness reported missing or skipped evidence."""
+
+
 def digest(files: dict[str, str]) -> str:
     return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
 
@@ -108,12 +116,14 @@ def run_checks(files: dict[str, str], timeout: int, script: str = "test_baseline
         raise Blocked("Docker CLI unavailable") from exc
     if proc.returncode == 125:
         raise Blocked(f"Check the Docker engine and run docker pull {IMAGE}")
+    if proc.returncode == 77:
+        raise CheckSkipped("Isolated test did not provide evidence")
     if (
         proc.returncode
         or (script == "test_baseline.py" and b"Ran 3 tests" not in proc.stderr)
         or not proc.stderr.strip().endswith(b"OK")
     ):
-        raise Blocked(f"Isolated check failed: {script}")
+        raise CheckFailed(f"Isolated check failed: {script}")
 
 
 def check(timeout: int) -> Baseline:
