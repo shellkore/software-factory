@@ -164,12 +164,12 @@ class Handoff(Record):
 
 
 class Decision(Record):
-    gate: Literal["story", "brief", "review", "budget"]
+    gate: Literal["story", "brief", "review", "budget", "question", "blocked"]
     revision: int = Field(ge=0)
     ticket: Text
     actor: Text
     at: datetime
-    action: Literal["approve", "revise", "cancel", "extend"]
+    action: Literal["approve", "revise", "cancel", "extend", "answer", "retry"]
     comment: str = ""
     scope: Scope | None = None
     budget: PositiveInt | None = None

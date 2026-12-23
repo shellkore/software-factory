@@ -2,7 +2,39 @@
 
 Software Factory aims to turn a feature request into a reviewable change. Seven specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
 
-The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the OpenAI Responses API with Python 3.14, LangGraph, Pydantic, and SQLite. The [implementation plan](docs/implementation-plan.md) covers agent communication, permissions, and delivery milestones.
+The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the locally installed Codex CLI with Python 3.14, LangGraph, Pydantic, and SQLite.
+
+## Run the three local planning agents
+
+Milestone 3 runs the researcher, story writer, and project manager in separate, read-only Codex processes using your existing ChatGPT sign-in. The coordinator, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant planning records to Codex. It has no option to select your own project yet.
+
+Install [uv](https://docs.astral.sh/uv/), Docker with Linux containers, and a recent [Codex CLI](https://developers.openai.com/codex/cli/) with access to GPT-6.3 Astra. From the repository root, run the following commands.
+
+```sh
+uv sync --locked
+codex login status
+docker pull python@sha256:6d1ef73b35eb9aa9e2e268517bc82e2e8ec7a74dbac397b46c70b020331084d0
+uv run --locked factory baseline
+uv run --locked factory plan --budget 3 --timeout 120
+```
+
+The baseline runs three tests in a network-disabled container without mounting the repository. The plan command repeats those checks before starting Codex. The budget counts agent attempts, including failures. The timeout applies to each process in seconds. A complete run without retries takes three Codex turns. No separate API key is required.
+
+Follow the commands printed at each stop. Prefix them with `uv run --locked` if your virtual environment is inactive.
+
+1. **Research** — Check the cited source and choose `answer --scope all` for 300 matches or `answer --scope page` for the 20 visible rows.
+2. **Story** — Review the acceptance criteria. Approve the story or revise the export scope. A revision starts a new story and may require a budget extension.
+3. **Brief** — Review the affected paths, interface, risk, rollback, and checks. Approval ends in `planned`. No application files are changed and no pull request is opened.
+
+Use `uv run --locked factory show RUN_ID --json` for the checkpoint history, including token counts when Codex reports them. A failed worker stops for an explicit retry or cancellation. Check the error and usage before retrying. The factory never substitutes another model.
+
+On Windows the factory prefers the desktop app's bundled Codex executable when it is on PATH. If an older installation is selected, set `FACTORY_CODEX_BIN` to the absolute path of the newer executable. For example, in Windows PowerShell with the desktop app installed through the Microsoft Store, run the following command.
+
+```powershell
+$env:FACTORY_CODEX_BIN = Join-Path (Get-AppxPackage -Name OpenAI.Codex).InstallLocation 'app\resources\codex.exe'
+```
+
+The default test suite skips live inference. To run the [live acceptance test](tests/test_live.py), set `FACTORY_LIVE_TEST=1` for `uv run --locked pytest -q tests/test_live.py`. It uses a temporary database, scripted decisions, and up to three Codex turns against the bundled sample.
 
 ## Run the offline walkthrough
 
@@ -52,7 +84,7 @@ Each simulated agent step consumes one budget unit. Revising a story can require
 
 ## Next milestone
 
-Connect the three planning roles to GPT-6.3 Astra against an isolated sample app. See the [delivery sequence](docs/implementation-plan.md#delivery-sequence) for the scope and exit tests.
+Milestone 4 will introduce scoped changes in disposable workspaces for the backend and frontend agents. See the [delivery sequence](docs/implementation-plan.md#delivery-sequence) for the scope and exit tests.
 
 ## Inspiration
 

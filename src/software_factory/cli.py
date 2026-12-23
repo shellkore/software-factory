@@ -1,4 +1,4 @@
-"""Local operator interface for the offline walkthrough."""
+"""Terminal controls for the offline walkthrough and Codex planning pilot."""
 
 import getpass
 import json
@@ -13,11 +13,11 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from langsmith import tracing_context
 
-from . import demo
+from . import baseline, codex, demo, planning
 from .contracts import Decision, Role
 from .workflow import Run, workflow
 
-app = typer.Typer(no_args_is_help=True, help="Run the offline Software Factory walkthrough.")
+app = typer.Typer(no_args_is_help=True, help="Run an offline demo or local Codex planning agents.")
 
 
 @contextmanager
@@ -42,7 +42,7 @@ def display(graph, config, as_json=False):
         typer.echo(
             json.dumps(
                 {
-                    "mode": "offline-demo",
+                    "mode": "local-codex" if run.pilot else "offline-demo",
                     "run": run.model_dump(mode="json"),
                     "ticket": ticket,
                     "gate": run.waiting,
@@ -52,9 +52,17 @@ def display(graph, config, as_json=False):
         )
         return
 
-    typer.echo(f"OFFLINE DEMO | {run.id} | {run.waiting or run.stage}")
-    typer.echo("Simulated data only. No source changes, model calls, or publication.")
-    typer.echo(f"{run.request}    Steps used: {len(run.history)}/{run.budget}")
+    mode = "LOCAL CODEX" if run.pilot else "OFFLINE DEMO"
+    typer.echo(f"{mode} | {run.id} | {run.waiting or run.stage}")
+    if run.pilot:
+        typer.echo(f"{run.profile.model} | {run.pilot.baseline.tests} baseline checks passed")
+        for a in run.pilot.attempts:
+            typer.echo(f"  {a.role}  {a.usage or 'usage unavailable'}")
+            if a.problem:
+                typer.echo(f"  {a.problem}")
+    else:
+        typer.echo("Simulated data only. No source changes, model calls, or publication.")
+    typer.echo(f"{run.request}    Steps used: {run.used}/{run.budget}")
     for h in run.history:
         doc = h.document
         typer.echo(f"\n#{h.revision} {doc.role}  inputs {list(h.inputs)}")
@@ -90,12 +98,17 @@ def display(graph, config, as_json=False):
             typer.echo(f"  {', '.join(doc.paths)} | {doc.summary} {doc.interface}")
         for d in run.decisions:
             if d.revision == h.revision:
-                typer.echo(f"  [{d.actor} {d.action} {d.gate}] {d.comment}")
+                typer.echo(f"  [{d.actor} {d.action} {d.gate}] {d.scope or ''} {d.comment}")
 
     if ticket:
         prefix = f"factory decide {run.id} {ticket}"
-        if run.waiting == "budget":
-            typer.echo(f"\nBudget exhausted. {prefix} extend --budget {run.budget + 7}")
+        if run.waiting == "question":
+            typer.echo(f"{prefix} answer --scope all")
+            typer.echo(f"{prefix} answer --scope page")
+        elif run.waiting == "blocked":
+            typer.echo(f"After checking the error and remaining usage: {prefix} retry")
+        elif run.waiting == "budget":
+            typer.echo(f"\nBudget exhausted. {prefix} extend --budget {run.budget + 1}")
         else:
             if run.stage != "review" or run.ready():
                 typer.echo(f"\n{prefix} approve")
@@ -106,6 +119,48 @@ def display(graph, config, as_json=False):
         typer.echo(f"{prefix} cancel")
     elif snapshot.next:
         typer.echo(f"Interrupted. Continue with factory resume {run.id}")
+    elif run.stage == "planned":
+        typer.echo("Brief approved. Planning complete. No target changes or publication.")
+
+
+def preflight(timeout: int):
+    typer.echo(f"Bundled sample only: {', '.join(baseline.FILES)}")
+    try:
+        report = baseline.check(timeout)
+    except baseline.Blocked as error:
+        raise typer.BadParameter(str(error)) from error
+    typer.echo(f"{report.tests} baseline checks passed | snapshot {report.snapshot}")
+    return report
+
+
+@app.command("baseline")
+def check_sample(timeout: int = typer.Option(30, min=1)):
+    """Run the isolated sample baseline without calling a model."""
+    preflight(timeout)
+
+
+@app.command()
+def plan(
+    budget: int = typer.Option(
+        ..., min=1, help="Maximum local Codex attempts, including failures."
+    ),
+    timeout: int = typer.Option(120, min=1, help="Timeout in seconds per process."),
+):
+    """Start read-only CSV planning with your signed-in local Codex CLI."""
+    report = preflight(timeout)
+    try:
+        typer.echo(f"Local Codex: {codex.executable()}")
+    except baseline.Blocked as error:
+        raise typer.BadParameter(str(error)) from error
+    run = Run(
+        id=uuid4().hex,
+        profile=planning.profile(budget),
+        pilot=planning.Pilot(baseline=report, timeout=timeout),
+    )
+    typer.echo(f"Starting {run.id} using {run.profile.model} with hosted inference.")
+    with session(run.id) as (graph, config):
+        graph.invoke({"run": run.model_dump(mode="json")}, config)
+        display(graph, config)
 
 
 @app.command("demo")
@@ -146,7 +201,7 @@ def decide(
     budget: int | None = None,
     comment: str = "",
 ):
-    """Approve, revise, cancel, or extend the pending decision printed by show."""
+    """Apply an action to the pending ticket printed by show."""
     with session(run_id) as (graph, config):
         run, snapshot = load(graph, config)
         if not snapshot.interrupts or ticket != snapshot.interrupts[0].id:

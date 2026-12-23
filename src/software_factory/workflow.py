@@ -1,4 +1,4 @@
-"""One checkpointed graph for the offline walkthrough. No external tool permissions."""
+"""Checkpointed offline walkthrough and local Codex planning workflow."""
 
 from typing import TypedDict
 
@@ -19,6 +19,7 @@ from .contracts import (
     Validation,
     Verification,
 )
+from .planning import Pilot
 
 STEPS = (
     Role.RESEARCHER,
@@ -43,6 +44,11 @@ class Run(Record):
     stage: str = Role.RESEARCHER.value
     history: tuple[Handoff, ...] = ()
     decisions: tuple[Decision, ...] = ()
+    pilot: Pilot | None = None
+
+    @property
+    def used(self) -> int:
+        return len(self.pilot.attempts) if self.pilot else len(self.history)
 
     @property
     def scope(self) -> Scope:
@@ -54,9 +60,11 @@ class Run(Record):
 
     @property
     def waiting(self) -> str | None:
-        if self.stage in ("story", "brief", "review"):
+        if self.pilot and self.pilot.blocked and self.stage != "cancelled":
+            return "blocked"
+        if self.stage in ("story", "brief", "review", "question"):
             return self.stage
-        if self.stage in Role and len(self.history) >= self.budget:
+        if self.stage in Role and self.used >= self.budget:
             return "budget"
         return None
 
@@ -96,12 +104,21 @@ class Run(Record):
         if decision.gate != self.waiting or decision.revision != len(self.history):
             raise ValueError("Decision does not match the pending revision")
         stage = self.stage
+        pilot = self.pilot
         if decision.action != "extend" and decision.budget is not None:
             raise ValueError("Only extend accepts a budget")
-        if decision.action != "revise" and decision.scope is not None:
-            raise ValueError("Only revise accepts a scope")
+        if decision.action not in ("revise", "answer") and decision.scope is not None:
+            raise ValueError("Only revise and answer accept a scope")
         if decision.action == "cancel":
             stage = "cancelled"
+        elif self.waiting == "blocked":
+            if decision.action != "retry" or not pilot:
+                raise ValueError("Retry the blocked step or cancel")
+            pilot = pilot.model_copy(update={"blocked": False})
+        elif self.waiting == "question":
+            if decision.action != "answer" or not decision.scope:
+                raise ValueError("Answer the pagination question with --scope all or page")
+            stage = Role.WRITER.value
         elif self.waiting == "budget":
             if decision.action != "extend" or (decision.budget or 0) <= self.budget:
                 raise ValueError("Extend the total budget above the current limit or cancel")
@@ -112,11 +129,11 @@ class Run(Record):
         elif decision.action == "approve":
             if self.stage == "review" and not self.ready():
                 raise ValueError("Review blocked by failed or missing evidence")
-            stage = STEPS[STEPS.index(self.stage) + 1]
+            stage = "planned" if pilot and stage == "brief" else STEPS[STEPS.index(self.stage) + 1]
         else:
             raise ValueError("Expected approve, revise or cancel")
         return self.model_copy(
-            update={"stage": str(stage), "decisions": (*self.decisions, decision)}
+            update={"stage": str(stage), "decisions": (*self.decisions, decision), "pilot": pilot}
         )
 
     def _produce(self, role: Role, inputs: list[int]) -> Document:
@@ -167,6 +184,29 @@ class Run(Record):
         if self.waiting or self.stage not in Role:
             raise ValueError("No agent is authorized to run")
         role = Role(self.stage)
+        if self.pilot:
+            if role not in (Role.RESEARCHER, Role.WRITER, Role.MANAGER):
+                raise ValueError("Local pilot is planning only")
+            if role == Role.WRITER and not any(d.action == "answer" for d in self.decisions):
+                raise ValueError("Pagination decision required")
+            if role == Role.MANAGER and not self.approved("story", Role.WRITER):
+                raise ValueError("Story approval required")
+            pilot, handoff = self.pilot.produce(
+                role, self.profile, self.request, self.scope, self.history
+            )
+            if not handoff:
+                return self.model_copy(update={"pilot": pilot})
+            return self.model_copy(
+                update={
+                    "pilot": pilot,
+                    "history": (*self.history, handoff),
+                    "stage": {
+                        Role.RESEARCHER: "question",
+                        Role.WRITER: "story",
+                        Role.MANAGER: "brief",
+                    }[role],
+                }
+            )
         inputs: list[int] = []
         doc = self._produce(role, inputs)
         if doc.role != role:
@@ -188,7 +228,7 @@ def route(state: State) -> str:
     run = Run.model_validate(state["run"])
     if run.waiting:
         return "operator"
-    return END if run.stage in ("complete", "cancelled") else run.stage
+    return END if run.stage in ("complete", "cancelled", "planned") else run.stage
 
 
 def agent(state: State) -> State:

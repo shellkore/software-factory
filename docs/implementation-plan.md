@@ -4,7 +4,7 @@
 
 The factory should turn a feature request into a reviewable change. A reviewer should be able to select any requirement and find the decision behind it, the files that implement it, the test that exercises it, and the result for the exact revision under review.
 
-The seven roles and three human decisions follow [Ray Fu’s guide](https://www.raycfu.com/guides/software-factory-claude-agents) for the [original Short](https://www.youtube.com/shorts/CVtd7Me_uP4). All seven roles use GPT-6.3 Astra in live runs. The first two milestones use deterministic fixtures.
+The seven roles and three human decisions follow [Ray Fu’s guide](https://www.raycfu.com/guides/software-factory-claude-agents) for the [original Short](https://www.youtube.com/shorts/CVtd7Me_uP4). The first two milestones use deterministic fixtures. Milestone 3 runs the three planning roles through local Codex processes. All seven roles target GPT-6.3 Astra as live support expands.
 
 [Agent roles](#who-does-what) · [Approvals](#workflow-and-human-decisions) · [Communication](#how-agents-communicate) · [Stack](#technology-stack) · [Recovery](#verification-and-recovery) · [CSV example](#csv-export-walkthrough) · [Milestones](#delivery-sequence)
 
@@ -86,13 +86,23 @@ Use one Python process for the coordinator and a disposable environment for proj
 | Runtime and operator interface | [Python 3.14](https://devguide.python.org/versions/), [uv](https://docs.astral.sh/uv/concepts/projects/sync/), Typer | A terminal is enough to start a run, inspect artifacts, approve, request changes, resume, and cancel. Lock dependencies for repeatable runs. |
 | Workflow | [LangGraph for Python](https://docs.langchain.com/oss/python/langgraph/interrupts) | Model the seven roles and review steps as explicit stages. Save progress across long human pauses. Keep operations with external effects separate from steps that wait for input. |
 | Run storage | [SQLite checkpoints](https://docs.langchain.com/oss/python/langgraph/persistence) and a private local artifact directory | Use one workflow thread per run. Store accepted revisions, decisions, and operation receipts alongside checkpoint references. Keep bulky reports and patches out of the model context. |
-| Model access | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) via the [OpenAI Python SDK and Responses API](https://developers.openai.com/api/docs/quickstart) | Use `gpt-6.3-astra` for all seven roles. Give each its own instructions and tool permissions. The coordinator authorizes every tool action. |
-| Handoff validation | [Pydantic v2](https://pydantic.dev/docs/validation/latest/concepts/models/) and [OpenAI Structured Outputs](https://developers.openai.com/api/docs/guides/structured-outputs) | Define each record once, validate incoming fields, then check references and permissions in application logic. |
+| Model access | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) via [local Codex CLI](https://developers.openai.com/codex/cli/) | Start one ephemeral `codex exec` process per role with the existing ChatGPT sign-in. Request `gpt-6.3-astra` explicitly and apply role-specific instructions. |
+| Handoff validation | [Pydantic v2](https://pydantic.dev/docs/validation/latest/concepts/models/) and Codex JSON Schema output | Supply a schema for each worker. Check the response, source references, criterion IDs, paths, and task owners before accepting the handoff. |
 | Workspace and checks | Git, [Docker](https://docs.docker.com/reference/cli/docker/container/run/), target project’s existing checks | Build a candidate from a pinned snapshot, preserve the operator’s working tree, and run permitted checks in a reproducible environment. |
 | Factory testing | pytest, recorded synthetic responses, [Playwright](https://playwright.dev/python/docs/downloads) for browser scenarios | Test routing and recovery without paid model calls. Use a browser for the sample app’s real download behavior. |
 | Publication | Git and [GitHub CLI](https://cli.github.com/manual/gh_pr_create) | Let the operator authorize a new branch and draft PR. Record the resulting URL. Keep GitHub credentials outside model sessions and test environments. |
 
-**Live model policy.** Read `OPENAI_API_KEY` only in the host process. Keep it out of profiles, checkpoints, logs, and project checks. Record the requested and returned model IDs, prompt revision, and token usage for each attempt. Pause on missing access, refusals, incomplete output, or an exhausted budget. Never silently switch models. The offline workflow must run without credentials or network access.
+**Live model policy.** Codex owns authentication. The factory never reads the login store or passes API keys to workers. The coordinator and agents run on the operator’s computer. OpenAI hosts inference and receives the approved inputs. Keep the offline walkthrough available without credentials or model access.
+
+### Local planning pilot
+
+1. Verify the contents of the three bundled source files against a fixed digest. Run the list behavior checks in a non-root, network-disabled container using an image pinned by digest. A changed snapshot or failing baseline stops the run before a model call.
+2. Start the researcher with the verified sample. Require references to the list and HTML rendering functions. Pause for the operator to choose all matching rows or only the visible page. This clarification precedes story approval.
+3. Give the story writer the decision and research report. Verify the three criterion IDs and selected row count. Ask the operator to approve the story. Changing scope retires the original row-count criterion.
+4. Give the project manager the approved story, observations, sample, and file assignments. Validate the proposed tasks against the profile. Approval ends the pilot in `planned`. The implementation roles remain disabled in live runs until milestone 4.
+5. Keep a local record of attempts, requested model, prompt revision, token counts, and any returned model ID. The CLI can omit model metadata. Reject an explicit mismatch and pause for incomplete, invalid, or failed results. Never switch models automatically.
+
+The [terminal walkthrough](../README.md#run-the-three-local-planning-agents) covers setup, authentication, and the opt-in acceptance test. The live pilot uses a fixed CSV example and a per-run attempt budget. Support for arbitrary repositories comes later.
 
 **Trade-offs.** LangGraph supports the pause, resume, and repair loops. SQLite keeps the pilot local. Revisit PostgreSQL and a worker queue when multiple operators need concurrent runs.
 
@@ -115,10 +125,10 @@ The validator reviews the evidence in a fresh session. Incorrect behavior, missi
 | A criterion is untested, skipped, or flaky | Mark it **unverified** and block publication. Ask for a reliable check or take a scope change back through story approval. |
 | The validator finds a defect | Route a blocking finding to its owner. Show advisory findings separately for human disposition. Require fresh verification and validation after any change. |
 | A tool requests unauthorized access | Deny the action, record the reason, and pause for operator review. |
-| A provider times out or rate-limits | Retry transient requests at most twice with increasing delays. Check remaining budget and reconcile any completed tool action first. |
+| Codex times out or fails | Record a concise error, pause for an explicit retry, and check the remaining attempt budget before launching another process. |
 | The process stops or the budget runs out | Save progress, show the last completed step and remaining work, and wait for an explicit resume or cancellation. |
 
-**Proposed pilot limits** — Allow two repair rounds per approved brief. Pause sooner if the same failure repeats without new evidence. Require an operator-set spending cap and check timeout before live runs. Track attempts, model usage, cost estimate, elapsed execution time, and time waiting for review separately.
+**Pilot limits** — Count every worker attempt against the operator’s limit and enforce a process timeout. Report the token counts supplied by Codex. The attempt limit does not correspond to a dollar amount or a subscription quota. For the later repair loop, allow two repair rounds per approved brief. Pause sooner if the same failure repeats without new evidence.
 
 **Ready for a draft PR** means all current criteria have passing evidence on the same candidate, required project checks pass, the diff stays in scope, no blocking findings remain, and the operator approves that revision. A blocked run still produces a useful report explaining what is missing.
 
@@ -142,7 +152,7 @@ Each milestone ends in a demonstration. Complete the first two with scripted res
 | --- | --- | --- |
 | **1. Define the contracts** | Project profile, seven role descriptions, handoff formats, decision rules, and a paper walkthrough of the CSV request. | A reviewer traces AC-01 from the user’s answer to the expected file contents and identifies who handles a failure. |
 | **2. Prove the workflow offline** | Terminal controls, saved state, simulated agents, budget limits, approval screens, and a local review packet. | Stop and restart at each decision. Reject a stale approval, revise a story, simulate budget exhaustion, and confirm no edit is possible before the second approval. |
-| **3. Connect the planning agents** | Sample app with seeded data, isolated baseline checks, controlled source reader, GPT-6.3 Astra adapter with usage accounting, and the three planning roles. | The agents cite real fixture files, surface the pagination ambiguity, and stop for an answer without changing the app. |
+| **3. Connect the planning agents** | Seeded sample app, isolated baseline checks, controlled source reader, local Codex CLI adapter with GPT-6.3 Astra usage accounting, and three planning roles. | The agents cite real fixture files, surface the pagination ambiguity, and stop for an answer without changing the app. |
 | **4. Add scoped implementation** | Disposable workspace, patch checks, backend and frontend roles, and project checks on each change. | Demonstrate a contract mismatch and an out-of-scope edit. Both must stop the affected task. Confirm the original checkout stays unchanged. |
 | **5. Close the review loop** | Acceptance tests, evidence map, independent validation, and repair routing. | Seed a 20-row export defect and a cross-account defect. Catch both, verify the fixes, and show that a repeated unresolved failure pauses the run. |
 | **6. Pilot publication** | Local patch export and optional draft PR against a designated test repository. | Withhold approval and confirm no remote change. Approve once, interrupt publication, resume, and confirm exactly one draft PR matches the reviewed diff. |
