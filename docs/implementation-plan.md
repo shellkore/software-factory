@@ -99,12 +99,16 @@ Use a local Codex parent for each assignment and a disposable environment for pr
 1. Verify the contents of the three bundled source files against a fixed digest. Run the list behavior checks in a non-root, network-disabled container using an image pinned by digest. A changed snapshot or failing baseline stops the run before a model call.
 2. Start the researcher with the verified sample. Require references to the list and HTML rendering functions. Pause for the operator to choose all matching rows or only the visible page. This clarification precedes story approval.
 3. Give the story writer the decision and research report. Verify the three criterion IDs and selected row count. Ask the operator to approve the story. Changing scope retires the original row-count criterion.
-4. Give the project manager the approved story, observations, sample, and file assignments. Validate the proposed tasks against the profile. Approval ends the pilot in `planned`. The implementation roles remain disabled in live runs until milestone 4.
+4. Give the project manager the approved story, observations, sample, and file assignments. Validate the proposed tasks against the profile. Approval ends a planning-only run in `planned`. In an explicit build run, approval authorizes scoped implementation.
 5. Record the child thread ID, persona revision, requested model, prompt revision, and available usage and model metadata. Reject an explicit model mismatch. Require a completed native delegation and a matching task reference from the child configuration. Pause for incomplete, invalid, or failed results. Never switch models automatically.
 
 The pilot runs from a temporary directory. It validates the selected project TOML and registers a temporary Codex role configuration for that session only. This keeps the parent independent of project discovery and leaves global settings untouched. Backend and frontend task records retain their existing IDs, `backend` and `frontend`, which map to `backend-engineer` and `frontend-engineer` respectively.
 
-The [terminal walkthrough](../README.md#run-the-three-local-planning-agents) covers setup, authentication, and the opt-in acceptance test. The live pilot uses a fixed CSV example and a per-run attempt budget. Support for arbitrary repositories comes later.
+The [terminal walkthrough](../README.md#run-the-local-agents) covers setup, authentication, and the opt-in acceptance test. The live pilot uses a fixed CSV example and a per-run attempt budget. Support for arbitrary repositories comes later.
+
+### Scoped implementation
+
+In a build, the host supplies a concrete interface to the project manager and checks it again on both proposals. Each engineer returns one complete file. The host computes the diff from validated snapshots. The backend check compares ordered IDs for both sort directions, another account, and a second filter. The frontend check parses the HTML download, simulates an export failure, and checks the retry state and subsequent download. A short or cross-account export fails the checks. Tests run inside disposable Docker workspaces and only accepted snapshots advance the workflow.
 
 **Trade-offs.** LangGraph supports the pause, resume, and repair loops. SQLite keeps the pilot local. Revisit PostgreSQL and a worker queue when multiple operators need concurrent runs.
 

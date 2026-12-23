@@ -11,7 +11,10 @@ from software_factory import baseline
 from software_factory.cli import app
 
 
-@pytest.mark.skipif(os.getenv("FACTORY_LIVE_TEST") != "1", reason="uses Docker and signed-in Codex")
+@pytest.mark.skipif(
+    os.getenv("FACTORY_LIVE_TEST") != "1" and os.getenv("FACTORY_LIVE_BUILD") != "1",
+    reason="uses Docker and signed-in Codex",
+)
 def test_live_planning(tmp_path, monkeypatch):
     monkeypatch.setenv("FACTORY_DB", str(tmp_path / "pilot.sqlite3"))
     monkeypatch.setattr("getpass.getuser", lambda: "synthetic-test-operator")
@@ -23,7 +26,8 @@ def test_live_planning(tmp_path, monkeypatch):
         assert result.exit_code == 0, result.output
         return result.output
 
-    first = invoke("plan", "--budget", "3")
+    build = os.getenv("FACTORY_LIVE_BUILD") == "1"
+    first = invoke("build", "--budget", "5") if build else invoke("plan", "--budget", "3")
     run_id = re.search(r"LOCAL CODEX \| (\w+) ", first).group(1)
     for gate, args in (
         ("question", ("answer", "--scope", "all")),
@@ -35,14 +39,16 @@ def test_live_planning(tmp_path, monkeypatch):
         assert packet["gate"] == gate, (last["role"], last["problem"])
         invoke("decide", run_id, packet["ticket"], *args)
     run = json.loads(invoke("show", run_id, "--json"))["run"]
-    assert run["stage"] == "planned"
-    assert [h["document"]["role"] for h in run["history"]] == [
-        "researcher",
-        "story-writer",
-        "project-manager",
+    assert run["stage"] == ("built" if build else "planned"), run["pilot"]["attempts"][-1][
+        "problem"
     ]
+    roles = ["researcher", "story-writer", "project-manager"]
+    if build:
+        roles.extend(["backend", "frontend"])
+        assert run["history"][-1]["document"]["checks"] == ["baseline", "ui-tests"]
+    assert [h["document"]["role"] for h in run["history"]] == roles
     assert all(a["usage"]["input_tokens"] > 0 for a in run["pilot"]["attempts"])
     children = {a["subagent_id"] for a in run["pilot"]["attempts"]}
-    assert len(children) == 3 and None not in children
+    assert len(children) == len(roles) and None not in children
     assert all(a["persona_revision"] for a in run["pilot"]["attempts"])
     assert baseline.read_sample() == before

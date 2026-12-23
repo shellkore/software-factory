@@ -107,11 +107,23 @@ class Brief(Record):
                 raise ValueError("Task outside project profile")
 
 
+class Proposal(Record):
+    """A complete replacement for one agreed file. The host computes the actual diff."""
+
+    path: Text
+    interface: Text
+    summary: Text
+    content: str = Field(min_length=1)
+
+
 class Change(Record):
     role: Literal[Role.BACKEND, Role.FRONTEND]
     paths: tuple[Text, ...]
     interface: Text
     summary: Text
+    content: str | None = None
+    candidate: str | None = None
+    checks: tuple[Text, ...] = ()
 
     def check_scope(self, brief: Brief) -> None:
         allowed = {p for task in brief.tasks if task.owner == self.role for p in task.paths}

@@ -5,10 +5,20 @@ from typing import Self
 
 from pydantic import PositiveInt
 
-from . import baseline, codex
+from . import baseline, codex, engineering
 from .baseline import Baseline, Blocked
 from .codex import Attempt
-from .contracts import Brief, Handoff, ProjectProfile, Record, Research, Role, Scope, Story
+from .contracts import (
+    Brief,
+    Handoff,
+    ProjectProfile,
+    Proposal,
+    Record,
+    Research,
+    Role,
+    Scope,
+    Story,
+)
 
 ASSIGNMENTS = {
     Role.BACKEND: ("server/results.py", "service-tests"),
@@ -59,6 +69,7 @@ class Pilot(Record):
     timeout: PositiveInt
     attempts: tuple[Attempt, ...] = ()
     blocked: bool = False
+    implement: bool = False
 
     def produce(
         self,
@@ -95,6 +106,25 @@ class Pilot(Record):
             elif role == Role.MANAGER:
                 context["source"] = files
                 context["owner_to_file_and_check"] = ASSIGNMENTS
+                if self.implement:
+                    context["required_interface"] = engineering.interface(scope)
+            elif role in (Role.BACKEND, Role.FRONTEND):
+                brief = current[Role.MANAGER]
+                check_tasks(brief.document, project, current[Role.WRITER].document)
+                inputs.append(brief.revision)
+                files = engineering.snapshot(history)
+                context.update(
+                    source=files,
+                    approved_brief=brief.document.model_dump(mode="json"),
+                    assigned_file=ASSIGNMENTS[role][0],
+                )
+                if role == Role.FRONTEND:
+                    backend = current[Role.BACKEND]
+                    backend.document.check_scope(brief.document)
+                    inputs.append(backend.revision)
+                    context["backend"] = backend.document.model_dump(
+                        mode="json", exclude={"content"}
+                    )
             attempt, text = codex.invoke(role, context, self.timeout)
             if attempt.problem:
                 raise Blocked(attempt.problem)
@@ -112,6 +142,12 @@ class Pilot(Record):
                 doc = doc.model_copy(update={"replaces": retired})
             elif isinstance(doc, Brief):
                 check_tasks(doc, project, current[Role.WRITER].document)
+                if self.implement and doc.interface != engineering.interface(scope):
+                    raise Blocked("Brief differs from the sample interface")
+            elif isinstance(doc, Proposal):
+                doc = engineering.accept(
+                    role, doc, project, brief.document, scope, files, self.timeout
+                )
             handoff = Handoff(revision=len(history) + 1, inputs=tuple(inputs), document=doc)
         except (Blocked, ValueError) as exc:
             reason = (

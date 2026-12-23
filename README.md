@@ -10,7 +10,7 @@ The seven [project personas](.codex/agents/) are the source of truth for each su
 
 Codex orchestrates each live assignment. It starts the named subagent in a fresh context, waits for its result, and relays the structured response. LangGraph keeps the workflow checkpoint and human decisions between assignments. The factory checks the child completion event and a task reference supplied through the selected persona before accepting a handoff.
 
-## Run the three local planning agents
+## Run the local agents
 
 Milestone 3 enables the researcher, story writer, and project manager as read-only Codex subagents using your existing ChatGPT sign-in. The parent, subagents, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant planning records to Codex. It has no option to select your own project yet.
 
@@ -42,6 +42,16 @@ $env:FACTORY_CODEX_BIN = Join-Path (Get-AppxPackage -Name OpenAI.Codex).InstallL
 ```
 
 The default test suite skips live inference. To run the [live acceptance test](tests/test_live.py), set `FACTORY_LIVE_TEST=1` for `uv run --locked pytest -q tests/test_live.py`. It uses a temporary database, scripted decisions, and up to three delegated assignments against the bundled sample.
+
+### Build a candidate with the engineering agents
+
+After setup, use `uv run --locked factory build --budget 5 --timeout 240` for a new run with implementation enabled. The separate `plan` command still ends at brief approval. In a build, approving the brief authorizes both engineering assignments. The five-attempt budget covers one attempt per role.
+
+The backend engineer proposes a replacement for `server/results.py`. The host checks the exact assigned path, the approved CSV interface, the existing behavior and the exported rows. The frontend engineer receives the checked server snapshot and proposes a change to `web/results.py`. The host repeats the checks and verifies the download and retry behavior in the rendered HTML.
+
+Each check runs in a fresh Docker container using a disposable filesystem. The host keeps accepted content and digests in the run database. The original sample stays unchanged. At `built`, inspect the unified diff with `uv run --locked factory show RUN_ID`. A failed check pauses the affected assignment. Review the problem before retrying or extending the budget.
+
+Set `FACTORY_DOCKER_TEST=1` for the isolated regression tests without inference. Set `FACTORY_LIVE_BUILD=1` for the five-agent version of the live test.
 
 ## Run the offline walkthrough
 
@@ -91,7 +101,7 @@ Each simulated agent step consumes one budget unit. Revising a story can require
 
 ## Next milestone
 
-Milestone 4 will introduce scoped changes in disposable workspaces for the backend and frontend agents. See the [delivery sequence](docs/implementation-plan.md#delivery-sequence) for the scope and exit tests.
+The next step is independent verification before publication. See the [delivery sequence](docs/implementation-plan.md#delivery-sequence) for the scope and exit tests.
 
 ## Inspiration
 

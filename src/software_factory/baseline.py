@@ -25,6 +25,10 @@ class Blocked(Exception):
     """Only operator-safe messages, never raw subprocess output."""
 
 
+def digest(files: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
 def read_sample() -> dict[str, str]:
     files = {}
     for name in FILES:
@@ -35,7 +39,7 @@ def read_sample() -> dict[str, str]:
             files[name] = path.read_text(encoding="utf-8")
         except (OSError, UnicodeError) as exc:
             raise Blocked("Cannot read the bundled sample") from exc
-    if hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest() != DIGEST:
+    if digest(files) != DIGEST:
         raise Blocked("Bundled sample changed. Refusing to run or transmit it.")
     return files
 
@@ -43,17 +47,24 @@ def read_sample() -> dict[str, str]:
 # stdin carries the verified snapshot. No bind mounts or host environment files.
 BOOT = """
 import json, pathlib, runpy, sys
-for name, text in json.load(sys.stdin).items():
+files, script = json.load(sys.stdin)
+for name, text in files.items():
     path = pathlib.Path('/work') / name
     path.parent.mkdir(exist_ok=True)
     path.write_text(text, encoding='utf8')
 sys.path.insert(0, '/work')
-runpy.run_path('/work/test_baseline.py', run_name='__main__')
+runpy.run_path('/work/' + script, run_name='__main__')
 """
 
 
-def check(timeout: int) -> Baseline:
-    files = read_sample()
+def run_checks(files: dict[str, str], timeout: int, script: str = "test_baseline.py") -> None:
+    allowed = {*FILES, "acceptance/test_export.py", "_contract.py"}
+    if (
+        not set(files) <= allowed
+        or script not in files
+        or script not in {"test_baseline.py", "_contract.py", "acceptance/test_export.py"}
+    ):
+        raise Blocked("Unexpected file or check")
     name = f"factory-baseline-{uuid4().hex}"
     command = [
         "docker",
@@ -83,7 +94,7 @@ def check(timeout: int) -> Baseline:
         proc = subprocess.run(
             command,
             check=False,
-            input=json.dumps(files).encode(),
+            input=json.dumps([files, script]).encode(),
             capture_output=True,
             timeout=timeout,
         )
@@ -92,15 +103,19 @@ def check(timeout: int) -> Baseline:
             subprocess.run(
                 ["docker", "rm", "-f", name], check=False, capture_output=True, timeout=10
             )
-        raise Blocked("Baseline timed out") from exc
+        raise Blocked("Isolated check timed out") from exc
     except OSError as exc:
         raise Blocked("Docker CLI unavailable") from exc
     if proc.returncode == 125:
         raise Blocked(f"Check the Docker engine and run docker pull {IMAGE}")
     if (
         proc.returncode
-        or b"Ran 3 tests" not in proc.stderr
+        or (script == "test_baseline.py" and b"Ran 3 tests" not in proc.stderr)
         or not proc.stderr.strip().endswith(b"OK")
     ):
-        raise Blocked("The bundled application's baseline checks failed")
+        raise Blocked(f"Isolated check failed: {script}")
+
+
+def check(timeout: int) -> Baseline:
+    run_checks(read_sample(), timeout)
     return Baseline(snapshot=DIGEST, image=IMAGE, tests=3)

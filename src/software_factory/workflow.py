@@ -129,7 +129,11 @@ class Run(Record):
         elif decision.action == "approve":
             if self.stage == "review" and not self.ready():
                 raise ValueError("Review blocked by failed or missing evidence")
-            stage = "planned" if pilot and stage == "brief" else STEPS[STEPS.index(self.stage) + 1]
+            stage = (
+                "planned"
+                if pilot and not pilot.implement and stage == "brief"
+                else STEPS[STEPS.index(self.stage) + 1]
+            )
         else:
             raise ValueError("Expected approve, revise or cancel")
         return self.model_copy(
@@ -185,8 +189,15 @@ class Run(Record):
             raise ValueError("No agent is authorized to run")
         role = Role(self.stage)
         if self.pilot:
-            if role not in (Role.RESEARCHER, Role.WRITER, Role.MANAGER):
-                raise ValueError("Local pilot is planning only")
+            if role in (Role.BACKEND, Role.FRONTEND):
+                if not (
+                    self.pilot.implement
+                    and self.approved("story", Role.WRITER)
+                    and self.approved("brief", Role.MANAGER)
+                ):
+                    raise ValueError("An approved build brief is required")
+            elif role not in (Role.RESEARCHER, Role.WRITER, Role.MANAGER):
+                raise ValueError("Unexpected pilot stage")
             if role == Role.WRITER and not any(d.action == "answer" for d in self.decisions):
                 raise ValueError("Pagination decision required")
             if role == Role.MANAGER and not self.approved("story", Role.WRITER):
@@ -204,6 +215,8 @@ class Run(Record):
                         Role.RESEARCHER: "question",
                         Role.WRITER: "story",
                         Role.MANAGER: "brief",
+                        Role.BACKEND: Role.FRONTEND.value,
+                        Role.FRONTEND: "built",
                     }[role],
                 }
             )
@@ -228,7 +241,7 @@ def route(state: State) -> str:
     run = Run.model_validate(state["run"])
     if run.waiting:
         return "operator"
-    return END if run.stage in ("complete", "cancelled", "planned") else run.stage
+    return END if run.stage in ("complete", "cancelled", "planned", "built") else run.stage
 
 
 def agent(state: State) -> State:

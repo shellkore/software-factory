@@ -13,7 +13,7 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from langsmith import tracing_context
 
-from . import baseline, codex, demo, personas, planning
+from . import baseline, codex, demo, engineering, personas, planning
 from .contracts import Decision, Role
 from .workflow import Run, workflow
 
@@ -96,6 +96,8 @@ def display(graph, config, as_json=False):
                 )
         else:
             typer.echo(f"  {', '.join(doc.paths)} | {doc.summary} {doc.interface}")
+            if doc.candidate:
+                typer.echo(f"  {doc.candidate} passed {', '.join(doc.checks)}")
         for d in run.decisions:
             if d.revision == h.revision:
                 typer.echo(f"  [{d.actor} {d.action} {d.gate}] {d.scope or ''} {d.comment}")
@@ -121,6 +123,8 @@ def display(graph, config, as_json=False):
         typer.echo(f"Interrupted. Continue with factory resume {run.id}")
     elif run.stage == "planned":
         typer.echo("Brief approved. Planning complete. No target changes or publication.")
+    elif run.stage == "built":
+        typer.echo(engineering.patch(engineering.snapshot(run.history)), color=False)
 
 
 def preflight(timeout: int):
@@ -139,7 +143,11 @@ def agents():
     try:
         for role in Role:
             persona = personas.load_persona(role)
-            mode = "live planning" if role in codex.OUTPUTS else "defined"
+            mode = (
+                "live build"
+                if role in (Role.BACKEND, Role.FRONTEND)
+                else ("live planning" if role in codex.OUTPUTS else "defined")
+            )
             typer.echo(f"{persona.name} | {mode} | {persona.model} | {persona.revision[:12]}")
     except baseline.Blocked as error:
         raise typer.BadParameter(str(error)) from error
@@ -159,6 +167,16 @@ def plan(
     timeout: int = typer.Option(120, min=1, help="Timeout in seconds per process."),
 ):
     """Start read-only CSV planning with your signed-in local Codex CLI."""
+    start_pilot(budget, timeout, False)
+
+
+@app.command()
+def build(budget: int = typer.Option(..., min=1), timeout: int = typer.Option(240, min=1)):
+    """Plan, then authorize scoped Codex engineer proposals at brief approval."""
+    start_pilot(budget, timeout, True)
+
+
+def start_pilot(budget: int, timeout: int, implement: bool):
     report = preflight(timeout)
     try:
         typer.echo(f"Local Codex: {codex.executable()}")
@@ -167,7 +185,7 @@ def plan(
     run = Run(
         id=uuid4().hex,
         profile=planning.profile(budget),
-        pilot=planning.Pilot(baseline=report, timeout=timeout),
+        pilot=planning.Pilot(baseline=report, timeout=timeout, implement=implement),
     )
     typer.echo(f"Starting {run.id} using {run.profile.model} with hosted inference.")
     with session(run.id) as (graph, config):

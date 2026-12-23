@@ -73,7 +73,7 @@ def test_local_agent_handoffs_and_isolation(monkeypatch, run_cli):
             assert "--network=none" in args and "--read-only" in args
             assert "--user=65534:65534" in args and "--cap-drop=ALL" in args
             assert "--mount" not in args and "-v" not in args
-            assert json.loads(kwargs["input"]) == baseline.read_sample()
+            assert json.loads(kwargs["input"]) == [baseline.read_sample(), "test_baseline.py"]
             return subprocess.CompletedProcess(args, 0, stderr=b"Ran 3 tests in 0.01s\nOK\n")
         assert args[:4] == ["codex", "exec", "--model", MODEL]
         assert "--ephemeral" in args and "--subagents" in args and "read-only" in args
