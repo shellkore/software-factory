@@ -49,6 +49,7 @@ const colors = [
   ['#ed6da9', '#ffc5df', '#be3d7e'],
   ['#2ac890', '#a4f4cd', '#119069'],
   ['#fa8055', '#ffc4a1', '#d64834'],
+  ['#408797', '#a8eaf3', '#19515f'],
 ];
 export function bot(i) {
   const [base, light, shade] = colors[i];

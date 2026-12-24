@@ -1,1 +1,1 @@
-"""Offline first steps for the seven-agent Software Factory."""
+"""Offline first steps for the eight-agent Software Factory."""

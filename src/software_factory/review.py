@@ -107,7 +107,8 @@ def reviewed_files(history: tuple[Handoff, ...]) -> dict[str, str]:
     report = next((h for h in reversed(build) if isinstance(h.document, Verification)), None)
     if not report or not report.document.content:
         raise Blocked("Missing acceptance tests")
-    for role in (Role.BACKEND, Role.FRONTEND):
+    brief = next(h.document for h in reversed(history) if h.document.role == Role.MANAGER)
+    for role in (t.owner for t in brief.tasks if t.owner in engineering.PATHS):
         change = next((h for h in reversed(build) if h.document.role == role), None)
         if not change or change.revision not in report.inputs or change.revision >= report.revision:
             raise Blocked("Stale verification")
@@ -124,6 +125,7 @@ def validate(doc: Review, report: Verification, story: Story, files: dict[str, s
     for finding in doc.findings:
         if (
             finding.owner not in (Role.BACKEND, Role.FRONTEND, Role.VERIFIER)
+            and not (finding.owner == Role.DATABASE and engineering.SQL in files)
             or finding.criterion not in ids
         ):
             raise Blocked("Unknown review owner or criterion")

@@ -1,7 +1,7 @@
 [project]
 name = "software-factory"
 version = "0.1.0"
-description = "A local, human-reviewed workflow for seven software engineering agents"
+description = "A local, human-reviewed workflow for eight software engineering agents"
 readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [

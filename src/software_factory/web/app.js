@@ -19,6 +19,7 @@ const roles = [
   'frontend',
   'test-verifier',
   'validator',
+  'database',
 ];
 const names = [
   'Researcher',
@@ -28,6 +29,7 @@ const names = [
   'Frontend engineer',
   'Test verifier',
   'Validator',
+  'Database engineer',
 ];
 const roleName = (role) => names[roles.indexOf(role)] || 'Coordinator';
 const modes = { demo: 'Offline demo', plan: 'Codex plan', build: 'Codex build' };
@@ -166,6 +168,9 @@ const doc = (role) => currentHandoffs().findLast((h) => h.document.role === role
 function agentStatus(role) {
   if (!run) return ['grey', 'Idle'];
   if (run.mode === 'plan' && roles.indexOf(role) > 2) return ['grey', 'Excluded'];
+  if (role === 'database' && !run.flow.path.includes(role)) return ['grey', 'Excluded'];
+  if (run.active && (run.parallel || []).includes(role))
+    return ['blue', role === 'database' && !run.optimization ? 'Optimizing' : 'Running'];
   if (run.stage === role) {
     if (run.active) return ['blue', 'Running'];
     if (run.gate === 'blocked') return ['red', 'Failed'];
@@ -178,7 +183,7 @@ function agentStatus(role) {
       ['test-verifier', 'validator'].includes(role) &&
       handoffs
         .slice(index + 1)
-        .some((h) => ['backend', 'frontend', 'test-verifier'].includes(h.document.role))
+        .some((h) => ['database', 'backend', 'frontend', 'test-verifier'].includes(h.document.role))
     )
       return ['grey', 'Outdated'];
     return ['green', 'Completed'];
@@ -306,7 +311,7 @@ function filterList(value) {
   $('#total').textContent = found + ' run' + (found === 1 ? '' : 's');
 }
 function agentPage() {
-  return `<section class="heading"><h1>Agents</h1><p>Seven project personas orchestrated by Codex.</p></section>
+  return `<section class="heading"><h1>Agents</h1><p>Eight project personas orchestrated by Codex.</p></section>
     <label class="run-select">Run <select id="agent-run">${data.runs.map((r) => `<option value="${r.id}" ${r.id === run?.id ? 'selected' : ''}>${esc(r.label)} · #${short(r.id)}</option>`).join('')}</select></label>
     <section class="agents-grid">${data.agents
       .map(
@@ -318,11 +323,12 @@ function agentPage() {
 }
 function pipeline() {
   const n = roles.filter((r) => agentStatus(r)[0] === 'green').length;
-  const total = run.mode === 'plan' ? 3 : 7;
+  const total = run.flow.path.filter((r) => roles.includes(r)).length;
   return `<section class="card pipeline"><div class="row"><h2>Agent pipeline</h2>
     <span class="progress">${n} of ${total} completed <progress max="${total}" value="${n}"></progress></span>${switchView(true)}</div>
-    <div class="track">${roles
-      .map((role, i) => {
+    <div class="track">${run.flow.path.filter(r => roles.includes(r))
+      .map((role) => {
+        const i = roles.indexOf(role);
         const [color, text] = agentStatus(role);
         return `<button data-action="agent-${i}" class="agent ${color}" aria-label="${names[i]}, ${text}">
         <span class="avatar">${bot(i)}<span class="signal">${icon({ green: 'check', red: 'close', amber: 'pause', blue: 'activity' }[color] || 'clock', 13)}</span></span>
@@ -401,7 +407,7 @@ function events(limit) {
     });
   else if (run.active)
     sequence.push({
-      title: roleName(run.stage) + ' running',
+      title: ((run.parallel || []).map(roleName).join(' + ') || roleName(run.stage)) + ' running',
       time: run.updated,
       type: 'activity',
       color: 'blue',
@@ -430,7 +436,7 @@ const tasks = (brief) =>
   brief.tasks
     .map(
       (t) => `<article><h4>${roleName(t.owner)}</h4>
-    <code>${esc(t.paths.join(', '))}</code><p>${esc(t.instructions)}</p><small>${esc(t.criteria.join(' · '))} · ${esc(t.check)}</small></article>`,
+    <code>${esc(t.paths.join(', '))}</code><p>${esc(t.instructions)}</p><small>${esc(t.criteria.join(' · '))} · ${esc(t.check)} · After ${(t.depends_on || []).map(roleName).join(', ') || 'brief approval'}</small></article>`,
     )
     .join('');
 function storyCard(story) {
@@ -470,7 +476,7 @@ function overview() {
     body = '',
     actions = '';
   if (run.active) {
-    title = 'Running ' + roleName(run.stage).toLowerCase();
+    title = 'Running ' + ((run.parallel || []).map(roleName).join(' and ') || roleName(run.stage)).toLowerCase();
     body = `<p>The coordinator will pause at the next decision. You can inspect agents while it runs.</p>`;
   } else if (run.interrupted) {
     title = 'Run interrupted';
@@ -492,7 +498,7 @@ function overview() {
     actions = primary('extend', 'Extend budget', 'plus');
   } else if (gate === 'blocked') {
     title = roleName(run.stage) + ' paused';
-    body = blocks([run.attempts.at(-1)?.problem || 'Check the last assignment.']);
+    body = blocks([run.attempts.findLast((a) => a.role === run.stage && a.problem)?.problem || 'Check the last assignment.']);
     actions = primary('retry', 'Retry assignment', 'retry');
   } else if (run.stage === 'built') {
     title = 'Build ready';
@@ -650,6 +656,7 @@ function agentDetail(i) {
       ['Revision', a.revision?.slice(0, 12)],
       ['Run', run ? modes[run.mode] : null],
     ])}
+    ${a.role === 'database' && run?.optimization ? '<h4>Query optimization</h4>' + fields(Object.entries(run.optimization)) : ''}
     ${attempts
       .map(
         (t, n) => `<details><summary>Attempt ${n + 1} · ${t.problem ? 'Failed' : 'Completed'}</summary>
@@ -688,11 +695,12 @@ function newRun() {
     'New run',
     `<label>Run name<input name="label" maxlength="80" placeholder="Export filtered results as CSV"></label>
     <label>Workflow<select name="mode" id="mode"><option value="demo">Offline demo</option>
-    <option value="build">Codex build · All 7 agents</option><option value="plan">Codex plan · Planning only</option></select></label>
+    <option value="build">Codex build</option><option value="plan">Codex plan · Planning only</option></select></label>
     <div class="sample"><h4>Fixed request · filtered-results</h4>
     <p>Let users export filtered results as CSV.</p><small id="mode-note"></small></div>
     <div class="pair"><label>Attempt budget<input type="number" name="budget" min="1" max="1000" value="7" required></label>
     <label id="timeout">Timeout (seconds)<input name="timeout" type="number" min="1" max="3600" value="240" required></label></div>
+    <label class="checkbox" id="db-option"><input type="checkbox" id="sqlite" name="sqlite"> Add indexed SQLite storage and query optimization</label>
     <label class="checkbox" id="defect"><input type="checkbox" name="short"> Simulate a truncated export</label>`,
     'new',
     'Start run',
@@ -707,7 +715,8 @@ function configureMode() {
       : 'Uses Docker and your signed-in Codex CLI. GPT-6.3 Astra receives the bundled sample and handoffs for hosted inference. This uses your account quota.';
   $('#timeout').hidden = mode === 'demo';
   $('#defect').hidden = mode !== 'demo';
-  $('[name=budget]').value = mode === 'plan' ? 3 : 7;
+  $('#db-option').hidden = mode !== 'build';
+  $('[name=budget]').value = mode === 'plan' ? 3 : mode === 'build' && $('#sqlite').checked ? 9 : 7;
 }
 function decision(action) {
   const other = run.scope === 'all' ? 'page' : 'all';
@@ -719,7 +728,7 @@ function decision(action) {
         ? 'This finishes the planning run.'
         : run.mode === 'demo'
           ? 'This runs the simulated engineers, verifier and validator.'
-          : 'This authorizes both engineering agents to propose changes to the bundled sample.',
+          : 'This authorizes the assigned engineers to propose changes to the bundled sample.',
     review:
       run.mode === 'demo'
         ? 'This completes the offline demo.'
@@ -838,7 +847,7 @@ function inspector(key) {
         run.mode === 'plan'
           ? 'Approving the brief completes the plan.'
           : 'Approval authorizes the engineering assignments.',
-      built: 'After both engineers finish, inspect the diff and start verification from Overview.',
+      built: 'After all assigned engineers finish, inspect the diff and start verification from Overview.',
       review: 'Final approval requires passing checks and no blocking findings.',
     };
     if (gate === 'built') {
@@ -979,6 +988,7 @@ modal.addEventListener('submit', async (e) => {
         mode: fields.get('mode'),
         budget: Number(fields.get('budget')),
         timeout: Number(fields.get('timeout')),
+        with_database: fields.get('mode') === 'build' && fields.has('sqlite'),
         short_export: fields.get('mode') === 'demo' && fields.has('short'),
       }
     : {
@@ -1012,7 +1022,7 @@ document.addEventListener('click', (e) => {
   if (e.target.closest('#sidebar a')) document.body.classList.remove('nav-open');
 });
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'mode') configureMode();
+  if (['mode','sqlite'].includes(e.target.id)) configureMode();
   if (e.target.id === 'agent-run') location.hash = '#agents/' + e.target.value;
 });
 document.addEventListener('input', (e) => {

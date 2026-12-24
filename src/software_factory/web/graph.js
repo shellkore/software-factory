@@ -162,23 +162,41 @@ function drawRoutes(canvas, run) {
     html += `<path data-from="${from}" data-to="${to}" d="${path}" class="wire ${kind} ${live ? 'moving' : ''}" stroke="${colors[kind]}" marker-end="url(#tip-${kind})"/>`;
   }
   const steps = Object.keys(nodes);
-  for (let i = 1; i < steps.length; i++) {
-    const from = steps[i - 1],
-      to = steps[i],
-      a = nodes[from],
-      b = nodes[to];
-    const live =
-      run.active &&
-      to === run.stage &&
-      (to === 'validator' || !run.flow.repairs.some((r) => !r.rechecked));
-    const kind = live ? 'active' : a.done && (b.done || to === run.stage) ? 'done' : 'next';
-    const path =
-      a.y !== b.y
-        ? `M${a.x} ${a.bottom} V${b.top - 3}`
-        : a.x < b.x
-          ? `M${a.right} ${a.y} H${b.left - 3}`
-          : `M${a.left} ${a.y} H${b.right + 3}`;
-    edge(from, to, path, kind, live);
+  const tasks = run.history.findLast(h => h.document.role === 'project-manager')?.document.tasks;
+  const builders = steps.filter(s => ['database','frontend','backend'].includes(s));
+  const parents = new Map(builders.map(role => {
+    const deps = tasks?.find(t => t.owner === role)?.depends_on ??
+      (role === 'backend' && nodes.database ? ['database'] : []);
+    return [role, deps.length ? deps : ['brief']];
+  }));
+  if (builders.length) {
+    parents.set(nodes.built ? 'built' : 'test-verifier',
+      builders.filter(role => !builders.some(other => parents.get(other).includes(role))));
+  }
+  for (const [i, to] of steps.entries()) {
+    if (!i) continue;
+    for (const from of parents.get(to) || [steps[i - 1]]) {
+      const a = nodes[from],
+        b = nodes[to];
+      const live =
+        run.active &&
+        (to === run.stage || (run.parallel || []).includes(to)) &&
+        (to === 'validator' || !run.flow.repairs.some((r) => !r.rechecked));
+      const kind = live ? 'active' : a.done && (b.done || to === run.stage) ? 'done' : 'next';
+      const skip = Math.abs(steps.indexOf(from) - i) > 1;
+      const path = skip && narrow
+        ? `M${a.right} ${a.y} H${a.right + 11} V${b.y} H${b.right + 3}`
+        : skip && from === 'brief'
+          ? `M${a.x} ${a.bottom} V${b.top - 11} H${b.x} V${b.top - 3}`
+          : skip
+            ? `M${a.x} ${a.bottom} V${a.bottom + 11} H${b.x} V${b.bottom + 3}`
+            : a.y !== b.y
+          ? `M${a.x} ${a.bottom} V${b.top - 3}`
+          : a.x < b.x
+            ? `M${a.right} ${a.y} H${b.left - 3}`
+            : `M${a.left} ${a.y} H${b.right + 3}`;
+      edge(from, to, path, kind, live);
+    }
   }
 
   // Use a shared return rail with rounded corners. On phones it sits to
@@ -230,7 +248,8 @@ function drawRoutes(canvas, run) {
     }
   }
   if (run.mode === 'build') {
-    for (const target of ['backend', 'frontend', 'test-verifier']) {
+    for (const target of ['database', 'backend', 'frontend', 'test-verifier']) {
+      if (!nodes[target]) continue;
       loop('validator', target, tail, 1, 'revise');
     }
     for (const repair of run.flow.repairs) {

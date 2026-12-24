@@ -16,6 +16,7 @@ from .contracts import (
     AcceptanceTests,
     Brief,
     Proposal,
+    QueryPlan,
     Record,
     Research,
     Review,
@@ -29,6 +30,7 @@ OUTPUTS = {
     Role.RESEARCHER: Research,
     Role.WRITER: Story,
     Role.MANAGER: Brief,
+    Role.DATABASE: Proposal,
     Role.BACKEND: Proposal,
     Role.FRONTEND: Proposal,
     Role.VERIFIER: AcceptanceTests,
@@ -47,8 +49,11 @@ class Attempt(Record):
     problem: str | None = None
 
 
-def output_schema(role: Role) -> dict:
-    schema = OUTPUTS[role].model_json_schema()
+def output_schema(role: Role, optimize=False) -> dict:
+    schema = (QueryPlan if optimize else OUTPUTS[role]).model_json_schema()
+    if role == Role.MANAGER:
+        task = schema["$defs"]["Task"]
+        task["required"] = list(task["properties"])
     # The coordinator assigns provenance and retired IDs, never the model.
     for name in ("role", "replaces"):
         schema["properties"].pop(name, None)
@@ -114,7 +119,7 @@ def invoke(role: Role, context: dict, timeout: int) -> tuple[Attempt, str]:
         raise Blocked("This role is not enabled in the pilot")
     persona = load_persona(role)
     reference = uuid4().hex
-    contract = json.dumps(output_schema(role))
+    contract = json.dumps(output_schema(role, context.get("phase") == "optimize"))
     prompt = (
         "Orchestrate this assignment using only the provided data and no filesystem edits. "
         "Spawn exactly one native custom "

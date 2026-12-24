@@ -14,9 +14,9 @@ from software_factory.cli import app
 from software_factory.contracts import MODEL, Role
 
 
-def test_seven_project_personas():
+def test_eight_project_personas():
     names = {personas.agent_name(role) for role in Role}
-    assert len(names) == 7
+    assert len(names) == 8
     assert names == {p.stem for p in personas.AGENTS.glob("*.toml")}
     listing = CliRunner().invoke(app, ["agents"])
     assert listing.exit_code == 0

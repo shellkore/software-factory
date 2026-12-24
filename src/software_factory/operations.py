@@ -35,6 +35,7 @@ def new_run(
     *,
     label: str = "",
     short_export: bool = False,
+    with_database: bool = False,
     run_id: str | None = None,
 ) -> Run:
     run_id = run_id or uuid4().hex
@@ -47,7 +48,10 @@ def new_run(
     return Run(
         id=run_id,
         label=label,
-        profile=planning.profile(budget),
+        profile=planning.profile(budget, with_database),
+        request="Export filtered results as CSV using an indexed SQLite results table."
+        if with_database
+        else "Let users export filtered results as CSV.",
         pilot=planning.Pilot(baseline=report, timeout=timeout, implement=mode == "build"),
     )
 

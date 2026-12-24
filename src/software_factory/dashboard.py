@@ -41,6 +41,7 @@ class Start(Record):
     budget: int = Field(ge=1, le=1000)
     timeout: int = Field(default=240, ge=1, le=3600)
     short_export: bool = False
+    with_database: bool = False
 
 
 class Action(Record):
@@ -96,7 +97,9 @@ def summary(run, snapshot, active):
         "interrupted": bool(snapshot.next and not snapshot.interrupts and not active),
         "ready": ready,
         "changed": run.stage != Role.WRITER
-        and any(h.document.role == Role.BACKEND for h in engineering.current_build(run.history)),
+        and any(
+            h.document.role in engineering.PATHS for h in engineering.current_build(run.history)
+        ),
         "updated": snapshot.created_at,
         "version": snapshot.config["configurable"]["checkpoint_id"],
         "used": run.used,
@@ -122,7 +125,7 @@ def workflow_trace(run, stages):
             target = stages.get(handoff.revision)
             if target == "review":
                 stopped = "Repair limit reached" if i >= review.REPAIR_LIMIT else "Repeated finding"
-            elif target in (Role.BACKEND, Role.FRONTEND, Role.VERIFIER):
+            elif target in (Role.DATABASE, Role.BACKEND, Role.FRONTEND, Role.VERIFIER):
                 repairs.append(
                     {
                         "revision": handoff.revision,
@@ -145,6 +148,10 @@ def details(graph, run, snapshot, info):
         if state:
             revision = len(state.get("history", []))
             times[revision] = checkpoint["ts"]
+            for handoff in reversed(state.get("history", [])):
+                if handoff["revision"] in times and handoff["revision"] != revision:
+                    break
+                times[handoff["revision"]] = checkpoint["ts"]
             # Newest first. Keep the earliest state for this handoff, before
             # later operator decisions can change the next destination.
             stages[revision] = state.get("stage")
@@ -165,6 +172,12 @@ def details(graph, run, snapshot, info):
     return {
         **info,
         "started": times.get(0),
+        "parallel": run.ready_engineers()[: max(0, run.budget - run.used)]
+        if run.stage in engineering.PATHS and not run.waiting
+        else [],
+        "optimization": run.pilot.optimization.model_dump()
+        if run.pilot and run.pilot.optimization
+        else None,
         "times": times,
         "flow": workflow_trace(run, stages),
         "request": run.request,
@@ -288,6 +301,7 @@ class Dashboard:
                         run_id=rid,
                         label=request.label.strip(),
                         short_export=request.short_export,
+                        with_database=request.with_database,
                     )
                 )
             else:

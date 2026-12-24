@@ -78,6 +78,7 @@ def plan(story: Story, scope: Scope) -> Brief:
             ),
             Task(
                 owner=Role.VERIFIER,
+                depends_on=(Role.BACKEND, Role.FRONTEND),
                 criteria=(rows, access, retry),
                 paths=("acceptance/export",),
                 check="csv-tests",

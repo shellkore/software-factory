@@ -543,7 +543,7 @@ progress::-moz-progress-bar {
 }
 .track {
   display: grid;
-  grid-template-columns: repeat(7, 1fr);
+  grid-template-columns: repeat(auto-fit, minmax(90px, 1fr));
   margin: 24px -12px 0;
 }
 .agent {

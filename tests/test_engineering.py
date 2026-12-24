@@ -53,7 +53,13 @@ class ExportTests(unittest.TestCase):
 def brief():
     plan = demo.plan(demo.write("all", None), "all")
     tasks = tuple(
-        t.model_copy(update={"paths": (planning.ASSIGNMENTS[t.owner][0],)}) for t in plan.tasks
+        t.model_copy(
+            update={
+                "paths": (planning.ASSIGNMENTS[t.owner][0],),
+                "depends_on": (Role.BACKEND,) if t.owner == Role.FRONTEND else t.depends_on,
+            }
+        )
+        for t in plan.tasks
     )
     return plan.model_copy(update={"interface": engineering.interface("all"), "tasks": tasks})
 

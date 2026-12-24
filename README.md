@@ -1,6 +1,6 @@
 # Software Factory
 
-Software Factory turns a CSV export request into a reviewable patch for a bundled sample application. Seven specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
+Software Factory turns a CSV export request into a reviewable patch for a bundled sample application. Eight specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
 
 The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the locally installed Codex CLI with Python 3.14, LangGraph, Pydantic, and SQLite.
 
@@ -42,7 +42,7 @@ Start work from the dashboard to see running assignments. The visible tab watche
 
 ## Codex subagents
 
-All seven [project personas](.codex/agents/) are active in the CSV pilot. They define each subagent’s description, instructions, model, and reasoning effort. Edit the corresponding TOML file and run `uv run --locked factory agents` to validate the definitions and see their revision IDs. This command makes no model calls. Source checkouts read the files on each invocation. Rebuild and reinstall a packaged release to pick up changes.
+The CSV pilot has eight [project personas](.codex/agents/), including an optional Database Engineer. They define each subagent’s description, instructions, model, and reasoning effort. Edit the corresponding TOML file and run `uv run --locked factory agents` to validate the definitions and see their revision IDs. This command makes no model calls. Source checkouts read the files on each invocation. Rebuild and reinstall a packaged release to pick up changes.
 
 Codex orchestrates each live assignment. It starts the named subagent in a fresh context, waits for its result, and relays the structured response. LangGraph keeps the workflow checkpoint and human decisions between assignments. The factory checks the child completion event and a task reference supplied through the selected persona before accepting a handoff.
 
@@ -81,9 +81,19 @@ The default test suite skips live inference. To run the [live acceptance test](t
 
 ### Build a candidate with the engineering agents
 
-After setup, use `uv run --locked factory build --budget 7 --timeout 240` for a new run with implementation enabled. The separate `plan` command still ends at brief approval. In a build, approving the brief authorizes both engineering assignments. Five attempts cover planning and the engineers. Two more cover verification and validation.
+After setup, use `uv run --locked factory build --budget 7 --timeout 240` for a new run with implementation enabled. The separate `plan` command still ends at brief approval. In a build, approving the brief authorizes the scoped engineering assignments. Five attempts cover planning and the engineers. Two more cover verification and validation.
 
-The backend engineer proposes a replacement for `server/results.py`. The host checks the exact assigned path, the approved CSV interface, the existing behavior and the exported rows. The frontend engineer receives the checked server snapshot and proposes a change to `web/results.py`. The host repeats the checks and verifies the download and retry behavior in the rendered HTML.
+The project manager declares task dependencies in the technical brief. Independent backend and frontend assignments run concurrently against the same snapshot. When the backend is pending, the host tests the frontend against a temporary implementation of the approved interface. The host checks the combined changes with the real backend before verification. If a worker fails, its successful peer keeps its handoff. Each attempt counts against the budget.
+
+#### Include an indexed SQLite migration
+
+Select **Add indexed SQLite storage and query optimization** in a new Codex build, or run `uv run --locked factory build --database --budget 9 --timeout 240`. The standard CSV build keeps its in-memory list.
+
+1. After brief approval, the Database Engineer compares SQLite `EXPLAIN QUERY PLAN` output for a scan and two composite index orders. The host uses the sample distribution and checks both sort directions with and without pagination. The frontend can start simultaneously.
+2. The factory checkpoints the chosen index, tradeoffs and rollback plan. A separate Database Engineer assignment proposes `database/001_results.sql`. The Docker check applies it twice, checks data preservation, validates columns and the selected index, and requires a covering index search without a temporary sort.
+3. The backend uses the checked schema and seed data in temporary SQLite storage. The integration check traces the export query and checks the downloaded CSV. Verification and validation cover the combined patch.
+
+These two database assignments raise the normal budget from seven to nine attempts. A repair may need additional attempts. No application migration runs against a persistent database. The factory’s checkpoint database is separate.
 
 Each check runs in a fresh Docker container using a disposable filesystem. The host keeps accepted content and digests in the run database. The original sample stays unchanged. At `built`, inspect the unified diff with `uv run --locked factory show RUN_ID`. A failed check pauses the affected assignment. Review the problem before retrying or extending the budget.
 
@@ -95,7 +105,7 @@ Run `uv run --locked factory verify RUN_ID` after the build. The test verifier p
 
 Blocking findings go back to their owners for up to two repair rounds. The same unresolved finding stops the loop. Earlier results stay in the checkpoint history. A budget pause needs an explicit extension before further Codex calls. At review, inspect the complete diff and the result for every requirement. The printed approve command binds the decision to the checked candidate. This step has no remote effects.
 
-Set `FACTORY_LIVE_REVIEW=1` for `uv run --locked pytest -q tests/test_live.py` to exercise all seven personas and local export with scripted decisions on a temporary sample. This allows up to 13 Codex assignments including repairs. It never publishes to GitHub.
+Set `FACTORY_LIVE_REVIEW=1` for `uv run --locked pytest -q tests/test_live.py` to exercise the seven standard roles and local export with scripted decisions on a temporary sample. This allows up to 13 Codex assignments including repairs. It never publishes to GitHub.
 
 ### Export or publish a draft
 
@@ -144,6 +154,7 @@ Each simulated agent step consumes one budget unit. Revising a story can require
 | [Researcher](.codex/agents/researcher.toml) | A map of relevant code, existing behavior, and open questions |
 | [Story writer](.codex/agents/story-writer.toml) | A user story with testable acceptance criteria |
 | [Project manager](.codex/agents/project-manager.toml) | A technical brief covering scope, interfaces, and risks |
+| [Database engineer](.codex/agents/database-engineer.toml) | Query plan comparison, index choice, rollback plan and checked SQLite migration |
 | [Backend engineer](.codex/agents/backend-engineer.toml) | Service changes, unit tests, and an API contract |
 | [Frontend engineer](.codex/agents/frontend-engineer.toml) | User-facing changes that follow the agreed contract |
 | [Test verifier](.codex/agents/test-verifier.toml) | A pass, failure, or untested result for each acceptance criterion |
@@ -152,7 +163,7 @@ Each simulated agent step consumes one budget unit. Revising a story can require
 ## Human decisions
 
 1. **Approve the story.** Does it describe the right outcome? Resolve ambiguity before planning.
-2. **Approve the technical brief.** Check the proposed interfaces and scope before either engineer changes files.
+2. **Approve the technical brief.** Check the proposed interfaces and scope before any engineer changes files.
 3. **Review the evidence.** Send gaps back to the responsible agent and repeat the affected checks. Decide whether to open a pull request.
 
 ## Inspiration

@@ -14,6 +14,7 @@ from .contracts import (
     Handoff,
     ProjectProfile,
     Proposal,
+    QueryPlan,
     Record,
     Research,
     Review,
@@ -29,15 +30,23 @@ ASSIGNMENTS = {
 }
 
 
-def profile(budget: int) -> ProjectProfile:
+def assignments(project):
+    if project.database:
+        return ASSIGNMENTS | {Role.DATABASE: (engineering.SQL, "database-tests")}
+    return ASSIGNMENTS
+
+
+def profile(budget: int, database=False) -> ProjectProfile:
     return ProjectProfile(
         repository="bundled/filtered-results",
         base=baseline.DIGEST,
         budget=budget,
+        database="database" if database else None,
         backend="server",
         frontend="web",
         acceptance="acceptance",
-        checks=tuple(check for _, check in ASSIGNMENTS.values()),
+        checks=tuple(check for _, check in ASSIGNMENTS.values())
+        + (("database-tests",) if database else ()),
         excluded=(".env", ".git", "secrets"),
     )
 
@@ -56,12 +65,18 @@ def check_research(doc: Research):
 
 def check_tasks(doc: Brief, project: ProjectProfile, story: Story):
     doc.check_scope(project, story)
-    if len(doc.tasks) != 3 or {task.owner for task in doc.tasks} != ASSIGNMENTS.keys():
+    if {task.owner for task in doc.tasks} != assignments(project).keys():
         raise Blocked("Each assignment needs one task")
     for task in doc.tasks:
-        path, check = ASSIGNMENTS[task.owner]
+        path, check = assignments(project)[task.owner]
         if task.paths != (path,) or task.check != check:
             raise Blocked("A proposed task does not match its approved file and check")
+        if (
+            task.owner == Role.VERIFIER
+            and task.depends_on
+            and set(task.depends_on) != set(assignments(project)) - {Role.VERIFIER}
+        ):
+            raise Blocked("Verification must depend on all engineers")
         if task.owner == Role.VERIFIER and set(task.criteria) != {c.id for c in story.criteria}:
             raise Blocked("Verification must cover every criterion")
 
@@ -72,6 +87,7 @@ class Pilot(Record):
     attempts: tuple[Attempt, ...] = ()
     blocked: bool = False
     implement: bool = False
+    optimization: QueryPlan | None = None
 
     def produce(
         self,
@@ -107,10 +123,10 @@ class Pilot(Record):
                 context["criterion_ids"] = ids
             elif role == Role.MANAGER:
                 context["source"] = files
-                context["owner_to_file_and_check"] = ASSIGNMENTS
+                context["owner_to_file_and_check"] = assignments(project)
                 if self.implement:
                     context["required_interface"] = engineering.interface(scope)
-            elif role in (Role.BACKEND, Role.FRONTEND, Role.VERIFIER, Role.VALIDATOR):
+            elif role in (*assignments(project), Role.VALIDATOR):
                 brief = current[Role.MANAGER]
                 current = {
                     k: v
@@ -125,9 +141,16 @@ class Pilot(Record):
                     source=files,
                     approved_brief=brief.document.model_dump(mode="json"),
                 )
-                if role in ASSIGNMENTS:
-                    context["assigned_file"] = ASSIGNMENTS[role][0]
-                for owner in (Role.BACKEND, Role.FRONTEND):
+                if role in assignments(project):
+                    context["assigned_file"] = assignments(project)[role][0]
+                if role == Role.DATABASE:
+                    if self.optimization is None:
+                        context.update(phase="optimize", plans=engineering.query_plans())
+                    else:
+                        context.update(
+                            phase="implement", optimization=self.optimization.model_dump()
+                        )
+                for owner in (Role.DATABASE, Role.BACKEND, Role.FRONTEND):
                     if owner not in current:
                         continue
                     change = current[owner]
@@ -154,6 +177,11 @@ class Pilot(Record):
             attempt, text = codex.invoke(role, context, self.timeout)
             if attempt.problem:
                 raise Blocked(attempt.problem)
+            if context.get("phase") == "optimize":
+                plan = QueryPlan.model_validate_json(text)
+                return self.model_copy(
+                    update={"attempts": (*self.attempts, attempt), "optimization": plan}
+                ), None
             doc = codex.OUTPUTS[role].model_validate_json(text)
             if isinstance(doc, Research):
                 check_research(doc)
@@ -172,7 +200,16 @@ class Pilot(Record):
                     raise Blocked("Brief differs from the sample interface")
             elif isinstance(doc, Proposal):
                 doc = engineering.accept(
-                    role, doc, project, brief.document, scope, files, self.timeout
+                    role,
+                    doc,
+                    project,
+                    brief.document,
+                    scope,
+                    files,
+                    self.timeout,
+                    self.optimization,
+                    Role.BACKEND in current,
+                    Role.FRONTEND in current,
                 )
             elif isinstance(doc, AcceptanceTests):
                 doc = review.verify(

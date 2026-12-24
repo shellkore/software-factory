@@ -92,7 +92,7 @@ def test_local_boundary_and_static_files(dashboard):
 
 def test_cli_and_browser_share_decisions_and_reject_replay(dashboard):
     state = request(dashboard)
-    assert len(state["agents"]) == 7
+    assert len(state["agents"]) == 8
     initial = state["current"]
     assert initial["mode"] == "demo" and initial["gate"] == "story"
     assert "question" not in initial["flow"]["path"]
@@ -167,6 +167,26 @@ def test_progress_and_reviewed_patch(dashboard, monkeypatch):
     assert approved["stage"] == "complete" and approved["patch"] == review["patch"]
     assert approved["decisions"][-1]["candidate"] == review["history"][-1]["document"]["candidate"]
     assert approved["label"] == payload["label"]
+
+
+def test_database_run_checkpoints_optimization_before_sql(dashboard, monkeypatch):
+    from test_dependencies import PLAN, worker
+
+    monkeypatch.setattr(codex, "invoke", worker)
+    payload = {"mode": "build", "budget": 5, "with_database": True}
+    rid = request(dashboard, "/api/runs", payload, 202)["id"]
+    story = submit(dashboard, wait(dashboard, rid), "answer", scope="all")
+    brief = submit(dashboard, story, "approve")
+    assert "database" in brief["flow"]["path"]
+    paused = submit(dashboard, brief, "approve")
+    assert paused["gate"] == "budget" and paused["stage"] == "database"
+    assert paused["optimization"] == PLAN.model_dump()
+    assert "CREATE TABLE" not in paused["patch"]
+    built = submit(dashboard, paused, "extend", budget=9)
+    assert built["stage"] == "built" and "CREATE TABLE" in built["patch"]
+    reviewed = submit(dashboard, built, "verify")
+    assert reviewed["ready"] and reviewed["used"] == 9
+    assert submit(dashboard, reviewed, "approve")["stage"] == "complete"
 
 
 def test_planning_route_finishes_at_brief(dashboard):

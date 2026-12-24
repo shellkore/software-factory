@@ -66,7 +66,7 @@ runpy.run_path('/work/' + script, run_name='__main__')
 
 
 def run_checks(files: dict[str, str], timeout: int, script: str = "test_baseline.py") -> None:
-    allowed = {*FILES, "acceptance/test_export.py", "_contract.py"}
+    allowed = {*FILES, "database/001_results.sql", "acceptance/test_export.py", "_contract.py"}
     if (
         not set(files) <= allowed
         or script not in files

@@ -60,7 +60,9 @@ def test_full_run_across_restarts():
     run = Run.model_validate(final["run"])
     assert run.stage == "complete"
     assert run.profile.model == MODEL == "gpt-6.3-astra"
-    assert [h.document.role for h in run.history] == list(Role)
+    assert [h.document.role for h in run.history] == [
+        role for role in Role if role != Role.DATABASE
+    ]
     assert [d.revision for d in run.decisions] == [2, 3, 7]
     assert all(d.actor and d.at.tzinfo for d in run.decisions)
     assert run.history[-1].inputs == (2, 3, 4, 5, 6)

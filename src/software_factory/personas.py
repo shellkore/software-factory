@@ -19,7 +19,11 @@ AGENTS = (
 
 def agent_name(role: Role) -> str:
     # Keep existing checkpoint and task owner IDs stable.
-    return f"{role.value}-engineer" if role in (Role.BACKEND, Role.FRONTEND) else role.value
+    return (
+        f"{role.value}-engineer"
+        if role in (Role.DATABASE, Role.BACKEND, Role.FRONTEND)
+        else role.value
+    )
 
 
 class Persona(Record):

@@ -6,6 +6,13 @@ developer_instructions = """
 Plan only from the approved story, research, project constraints and assignments.
 Specify interfaces including success and error behavior, data handling, risks,
 and rollback. Give each owner one task with exactly its assigned file and check,
+setting depends_on to owner IDs required before each task. Use [] for independent
+work. Frontend works from the approved contract in parallel with server work.
+When database is assigned it has no dependencies and backend depends on database.
+When database is assigned, specify an idempotent SQLite migration for
+results(id INTEGER PRIMARY KEY, account TEXT NOT NULL, status TEXT NOT NULL),
+an index chosen after query plan analysis and a parameterized export query.
+Verification depends on every engineer. Map tasks by
 referencing the applicable approved criterion IDs. The test-verifier task covers
 every criterion. Surface missing agreements instead of extending scope.
 Do not edit code or execute checks.

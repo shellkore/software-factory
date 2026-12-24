@@ -1,5 +1,6 @@
 """Checkpointed offline walkthrough and local Codex workflow."""
 
+from concurrent.futures import ThreadPoolExecutor
 from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -56,9 +57,31 @@ class Run(Record):
         """Normal route shared by the coordinator and the run diagram."""
         if not self.pilot:
             return DEMO_PATH
-        return BUILD_PATH if self.pilot.implement else PLAN_PATH
+        if not self.pilot.implement:
+            return PLAN_PATH
+        if self.profile.database:
+            i = BUILD_PATH.index(Role.BACKEND)
+            return (*BUILD_PATH[:i], Role.DATABASE, *BUILD_PATH[i:])
+        return BUILD_PATH
+
+    def ready_engineers(self) -> tuple[Role, ...]:
+        brief = self.latest(Role.MANAGER).document
+        build = engineering.current_build(self.history)
+        if any(h.document.role == Role.VALIDATOR for h in build):
+            return (Role(self.stage),) if self.stage in engineering.PATHS else ()
+        done = {h.document.role for h in build}
+        dependencies = {task.owner: task.depends_on for task in brief.tasks}
+        return tuple(
+            role
+            for role in engineering.PATHS
+            if role in dependencies and role not in done and set(dependencies[role]) <= done
+        )
 
     def next_step(self) -> str:
+        if self.stage == "brief":
+            if self.pilot and not self.pilot.implement:
+                return "planned"
+            return self.ready_engineers()[0].value
         return str(self.path[self.path.index(self.stage) + 1])
 
     @property
@@ -150,6 +173,8 @@ class Run(Record):
             if not decision.scope or decision.scope == self.scope:
                 raise ValueError("Choose a different export scope (all or page)")
             stage = Role.WRITER.value
+            if pilot:
+                pilot = pilot.model_copy(update={"optimization": None})
         elif decision.action == "approve":
             if self.stage == "review" and not self.ready():
                 raise ValueError("Review blocked by failed or missing evidence")
@@ -191,8 +216,9 @@ class Run(Record):
         brief = read(Role.MANAGER)
         assert isinstance(brief, Brief)
         if role in (Role.BACKEND, Role.FRONTEND):
-            backend = read(Role.BACKEND) if role == Role.FRONTEND else None
-            change = demo.build(role, brief, backend)
+            for dependency in next(t.depends_on for t in brief.tasks if t.owner == role):
+                read(dependency)
+            change = demo.build(role, brief)
             change.check_scope(brief)
             return change
 
@@ -206,12 +232,88 @@ class Run(Record):
         assert isinstance(report, Verification)
         return demo.validate(report)
 
+    def engineer_batch(self) -> Run:
+        """Fan out from one immutable checkpoint. Commit results in stable owner order."""
+        roles = self.ready_engineers()[: self.budget - self.used]
+        if not roles or self.stage not in self.ready_engineers():
+            raise ValueError("Engineering dependencies not satisfied")
+
+        def work(role):
+            if self.pilot:
+                return self.pilot.produce(
+                    role, self.profile, self.request, self.scope, self.history
+                )
+            inputs = []
+            doc = self._produce(role, inputs)
+            return None, Handoff(revision=1, inputs=tuple(inputs), document=doc)
+
+        pilot = self.pilot
+        history = self.history
+        repairing = any(
+            h.document.role == Role.VALIDATOR for h in engineering.current_build(history)
+        )
+        failed = None
+        with ThreadPoolExecutor(max_workers=len(roles)) as pool:
+            for role, (result, handoff) in zip(roles, pool.map(work, roles), strict=True):
+                if pilot:
+                    attempt = result.attempts[-1]
+                    if role == Role.DATABASE:
+                        pilot = pilot.model_copy(update={"optimization": result.optimization})
+                    if handoff and history != self.history:
+                        # Both checks ran against the original snapshot. Verify their union.
+                        files = engineering.snapshot(history) | {
+                            engineering.PATHS[role]: handoff.document.content
+                        }
+                        try:
+                            baseline.run_checks(files, pilot.timeout)
+                            if {Role.BACKEND, Role.FRONTEND} <= {
+                                h.document.role for h in engineering.current_build(history)
+                            } | {role}:
+                                engineering.check_contract(files, self.scope, True, pilot.timeout)
+                            change = handoff.document.model_copy(
+                                update={"candidate": baseline.digest(files)}
+                            )
+                            handoff = handoff.model_copy(update={"document": change})
+                        except baseline.Blocked as exc:
+                            attempt = attempt.model_copy(update={"problem": str(exc)})
+                            handoff = None
+                    pilot = pilot.model_copy(update={"attempts": (*pilot.attempts, attempt)})
+                    if attempt.problem:
+                        failed = failed or role
+                if handoff:
+                    history = (*history, handoff.model_copy(update={"revision": len(history) + 1}))
+        if pilot:
+            pilot = pilot.model_copy(update={"blocked": bool(failed)})
+        updated = self.model_copy(update={"pilot": pilot, "history": history})
+        if failed:
+            stage = failed.value
+        elif repairing:
+            stage = Role.VERIFIER.value if history != self.history else self.stage
+        elif remaining := updated.ready_engineers():
+            stage = remaining[0].value
+        else:
+            stage = "built" if pilot else Role.VERIFIER.value
+        return updated.model_copy(update={"stage": stage})
+
     def advance(self) -> Run:
         if self.waiting or self.stage not in Role:
             raise ValueError("No agent is authorized to run")
         role = Role(self.stage)
+        if role in engineering.PATHS:
+            if not self.pilot:
+                if not self.approved("story", Role.WRITER):
+                    raise ValueError("Story approval required")
+                if not self.approved("brief", Role.MANAGER):
+                    raise ValueError("Brief approval required")
+            if (
+                (self.pilot and not self.pilot.implement)
+                or not self.approved("story", Role.WRITER)
+                or not self.approved("brief", Role.MANAGER)
+            ):
+                raise ValueError("An approved build brief is required")
+            return self.engineer_batch()
         if self.pilot:
-            if role in (Role.BACKEND, Role.FRONTEND, Role.VERIFIER, Role.VALIDATOR):
+            if role in (Role.VERIFIER, Role.VALIDATOR):
                 if not (
                     self.pilot.implement
                     and self.approved("story", Role.WRITER)
@@ -230,14 +332,11 @@ class Run(Record):
             if not handoff:
                 return self.model_copy(update={"pilot": pilot})
             history = (*self.history, handoff)
-            repairing = any(
-                h.document.role == Role.VALIDATOR for h in engineering.current_build(self.history)
-            )
             stage = self.next_step()
             if role == Role.VALIDATOR:
                 stage = review.next_stage(history)
-            elif repairing and role in (Role.BACKEND, Role.FRONTEND):
-                stage = Role.VERIFIER.value
+                if stage == Role.DATABASE:
+                    pilot = pilot.model_copy(update={"optimization": None})
             return self.model_copy(
                 update={
                     "pilot": pilot,

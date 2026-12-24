@@ -62,6 +62,8 @@ def display(graph, config, as_json=False):
                 typer.echo(f"  {a.problem}")
     else:
         typer.echo("Simulated data only. No source changes, model calls, or publication.")
+    if run.pilot and run.pilot.optimization:
+        typer.echo(f"Query optimization: {run.pilot.optimization.model_dump_json()}")
     typer.echo(f"{run.request}    Steps used: {run.used}/{run.budget}")
     for h in run.history:
         doc = h.document
@@ -78,7 +80,7 @@ def display(graph, config, as_json=False):
             for task in doc.tasks:
                 typer.echo(
                     f"  {task.owner} ({', '.join(task.criteria)}) {', '.join(task.paths)}"
-                    f" [{task.check}] {task.instructions}"
+                    f" [{task.check}] after {', '.join(task.depends_on) or 'approval'}: {task.instructions}"
                 )
             typer.echo(f"  Risk: {doc.risk} Rollback: {doc.rollback}")
         elif doc.role == Role.RESEARCHER:
@@ -148,13 +150,13 @@ def preflight(timeout: int):
 
 @app.command()
 def agents():
-    """Validate and list the seven project personas without starting Codex."""
+    """Validate and list the eight project personas without starting Codex."""
     try:
         for role in Role:
             persona = personas.load_persona(role)
             mode = (
                 "live build"
-                if role in (Role.BACKEND, Role.FRONTEND)
+                if role in (Role.DATABASE, Role.BACKEND, Role.FRONTEND)
                 else ("live review" if role in (Role.VERIFIER, Role.VALIDATOR) else "live planning")
             )
             typer.echo(f"{persona.name} | {mode} | {persona.model} | {persona.revision[:12]}")
@@ -195,15 +197,23 @@ def plan(
 
 
 @app.command()
-def build(budget: int = typer.Option(..., min=1), timeout: int = typer.Option(240, min=1)):
+def build(
+    database: bool = typer.Option(
+        False,
+        "--database",
+        help="Plan and check an indexed SQLite migration before backend work. Allow nine attempts for review.",
+    ),
+    budget: int = typer.Option(..., min=1),
+    timeout: int = typer.Option(240, min=1),
+):
     """Plan, then authorize scoped Codex engineer proposals at brief approval."""
-    start_pilot(budget, timeout, True)
+    start_pilot(budget, timeout, True, database)
 
 
-def start_pilot(budget: int, timeout: int, implement: bool):
+def start_pilot(budget: int, timeout: int, implement: bool, database=False):
     typer.echo(f"Bundled sample only: {', '.join(baseline.FILES)}")
     try:
-        run = new_run("build" if implement else "plan", budget, timeout)
+        run = new_run("build" if implement else "plan", budget, timeout, with_database=database)
         typer.echo(
             f"{run.pilot.baseline.tests} baseline checks passed | snapshot {run.profile.base}"
         )

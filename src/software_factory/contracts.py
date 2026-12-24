@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from enum import StrEnum
+from graphlib import TopologicalSorter
 from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PositiveInt, StringConstraints, model_validator
@@ -19,6 +20,7 @@ class Role(StrEnum):
     FRONTEND = "frontend"
     VERIFIER = "test-verifier"
     VALIDATOR = "validator"
+    DATABASE = "database"
 
 
 class Record(BaseModel):
@@ -29,6 +31,7 @@ class ProjectProfile(Record):
     repository: Text
     base: Text
     model: Literal["gpt-6.3-astra"] = MODEL
+    database: Text | None = None
     backend: Text
     frontend: Text
     acceptance: Text
@@ -38,6 +41,7 @@ class ProjectProfile(Record):
 
     def permits(self, role: Role, path: str) -> bool:
         root = {
+            Role.DATABASE: self.database,
             Role.BACKEND: self.backend,
             Role.FRONTEND: self.frontend,
             Role.VERIFIER: self.acceptance,
@@ -82,11 +86,12 @@ class Story(Record):
 
 
 class Task(Record):
-    owner: Literal[Role.BACKEND, Role.FRONTEND, Role.VERIFIER]
+    owner: Literal[Role.DATABASE, Role.BACKEND, Role.FRONTEND, Role.VERIFIER]
     criteria: tuple[Text, ...] = Field(min_length=1)
     paths: tuple[Text, ...] = Field(min_length=1)
     check: Text
     instructions: Text
+    depends_on: tuple[Role, ...] = ()
 
 
 class Brief(Record):
@@ -97,6 +102,17 @@ class Brief(Record):
     rollback: Text
 
     def check_scope(self, profile: ProjectProfile, story: Story) -> None:
+        owners = {t.owner for t in self.tasks}
+        if len(owners) != len(self.tasks):
+            raise ValueError("Duplicate task owner")
+        for t in self.tasks:
+            if not set(t.depends_on) <= owners or len(set(t.depends_on)) != len(t.depends_on):
+                raise ValueError("Invalid task dependencies")
+            if t.owner != Role.VERIFIER and Role.VERIFIER in t.depends_on:
+                raise ValueError("Verification follows implementation")
+            if profile.database and t.owner == Role.BACKEND and Role.DATABASE not in t.depends_on:
+                raise ValueError("Backend requires the database migration")
+        TopologicalSorter({t.owner: t.depends_on for t in self.tasks}).prepare()
         ids = {c.id for c in story.criteria}
         if {cid for task in self.tasks for cid in task.criteria} != ids:
             raise ValueError("Tasks must cover exactly the current story criteria")
@@ -105,6 +121,14 @@ class Brief(Record):
                 profile.permits(task.owner, path) for path in task.paths
             ):
                 raise ValueError("Task outside project profile")
+
+
+class QueryPlan(Record):
+    workload: Text
+    comparison: Text
+    index_columns: Literal["account,status", "status,account"]
+    tradeoffs: Text
+    rollback: Text
 
 
 class Proposal(Record):
@@ -117,7 +141,7 @@ class Proposal(Record):
 
 
 class Change(Record):
-    role: Literal[Role.BACKEND, Role.FRONTEND]
+    role: Literal[Role.DATABASE, Role.BACKEND, Role.FRONTEND]
     paths: tuple[Text, ...]
     interface: Text
     summary: Text

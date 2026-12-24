@@ -4,7 +4,7 @@
 
 The factory should turn a feature request into a reviewable change. A reviewer should be able to select any requirement and find the decision behind it, the files that implement it, the test that exercises it, and the result for the exact revision under review.
 
-The seven roles and three human decisions follow [Ray Fu’s guide](https://www.raycfu.com/guides/software-factory-claude-agents) for the [original Short](https://www.youtube.com/shorts/CVtd7Me_uP4). The first two milestones use deterministic fixtures. The full sample workflow runs all seven roles through local Codex with GPT-6.3 Astra.
+The original seven roles and three human decisions follow [Ray Fu’s guide](https://www.raycfu.com/guides/software-factory-claude-agents) for the [original Short](https://www.youtube.com/shorts/CVtd7Me_uP4). The first two milestones use deterministic fixtures. The sample workflow supports an eighth role for database work and runs through local Codex with GPT-6.3 Astra.
 
 [Agent roles](#who-does-what) · [Approvals](#workflow-and-human-decisions) · [Communication](#how-agents-communicate) · [Stack](#technology-stack) · [Recovery](#verification-and-recovery) · [CSV example](#csv-export-walkthrough) · [Milestones](#delivery-sequence)
 
@@ -27,12 +27,15 @@ Codex orchestrates live work with [custom subagents](https://developers.openai.c
 | **1. Researcher** | Request, project profile, base snapshot | Trace the current behavior. Identify relevant files and tests, similar features, constraints, and unanswered questions. Cite a path and symbol for each material claim. | Search and read approved files only. |
 | **2. Story writer** | Request, research report, user answers | Describe the user and outcome. Assign a stable ID to each observable acceptance criterion. Cover normal, failure, and boundary cases. List exclusions and decisions still needed. | Read supplied material. Ask the operator about unresolved product choices. |
 | **3. Project manager** | Approved story, research, profile | Map each criterion to a task, owner, affected paths, interface, and planned check. Specify data changes, failure behavior, dependencies, risks, and rollback. Explain any skipped role. | Read the snapshot and propose a brief. Cannot expand the profile or approve the plan. |
+| **Database engineer** | Approved database task and measured SQLite plans | Compare scans and covering indexes, select an index order, explain write costs and rollback, then propose the migration in a separate assignment. | Propose only `database/001_results.sql`. The host tests it in disposable SQLite storage. |
 | **4. Backend engineer** | Approved brief and story, relevant source, research | Implement service behavior and unit tests. Report changed files, actual inputs, outputs, errors, and check results. Flag any divergence from the approved interface. | Propose patches within assigned backend and unit-test paths. Request approved checks. |
 | **5. Frontend engineer** | Approved brief and story, backend contract and results, relevant source | Implement the interaction, loading, empty and error states, accessibility, and component tests. Report how each UI action uses the contract. | Propose patches within assigned UI and component-test paths. Report contract gaps to the coordinator. |
 | **6. Test verifier** | Approved criteria, brief, integrated candidate, builder summaries | Exercise the feature from outside the implementation. Map every criterion to a test, observed result, and evidence. Report missing coverage explicitly. | Propose acceptance-test changes only. Request checks through the runner. |
 | **7. Validator** | Approved story and brief, full diff, raw check results, criterion map | Independently review correctness, scope, test quality, failure handling, and access boundaries. Report severity, location, evidence, owner, and required correction for each finding. | Read only. Cannot fix, waive, approve, or publish. |
 
-For a backend-only request the brief can omit the frontend task. For a UI-only request it must point to the existing interface. When both are needed, run the backend first so the frontend can compare the implemented contract with the approved one.
+For a backend-only request the brief can omit the frontend task. For a UI-only request it must point to the existing interface. The bundled build requires both application engineers. Each task names prerequisites in `depends_on`. The coordinator rejects unknown, duplicate or cyclic dependencies and dispatches ready engineers concurrently within the remaining budget. Engineers in a batch read the same immutable snapshot. The coordinator merges accepted files in deterministic order, then checks the combined candidate. Verification waits for all required engineers. A failed assignment pauses the run and retains successful peer work.
+
+With `factory build --database`, the backend depends on the checked migration. The frontend can start against the approved contract during database optimization. The optimization decision is checkpointed before SQL generation and cleared for a new brief or database repair. Each Codex invocation consumes a separate attempt.
 
 ## Workflow and human decisions
 
@@ -118,7 +121,7 @@ The [terminal walkthrough](../README.md#run-the-local-agents) covers setup, auth
 
 ### Scoped implementation
 
-In a build, the host supplies a concrete interface to the project manager and checks it again on both proposals. Each engineer returns one complete file. The host computes the diff from validated snapshots. The backend check compares ordered IDs for both sort directions, another account, and a second filter. The frontend check parses the HTML download, simulates an export failure, and checks the retry state and subsequent download. A short or cross-account export fails the checks. Tests run inside disposable Docker workspaces and only accepted snapshots advance the workflow.
+In a build, the host supplies a concrete interface to the project manager and checks it again on every proposal. Each engineer returns one complete file. The host computes the diff from validated snapshots. The backend check compares ordered IDs for both sort directions, another account, and a second filter. The frontend check parses the HTML download, simulates an export failure, and checks the retry state and subsequent download. A short or cross-account export fails the checks. Tests run inside disposable Docker workspaces and only accepted snapshots advance the workflow.
 
 **Trade-offs.** LangGraph supports the pause, resume, and repair loops. SQLite keeps the pilot local. Revisit PostgreSQL and a worker queue when multiple operators need concurrent runs.
 
@@ -179,7 +182,7 @@ Each milestone ends in a demonstration. Complete the first two with scripted res
 
 | Milestone | Deliverable | Exit test |
 | --- | --- | --- |
-| **1. Define the contracts** | Project profile, seven role descriptions, handoff formats, decision rules, and a paper walkthrough of the CSV request. | A reviewer traces AC-01 from the user’s answer to the expected file contents and identifies who handles a failure. |
+| **1. Define the contracts** | Project profile, eight role descriptions, handoff formats, decision rules, and a paper walkthrough of the CSV request. | A reviewer traces AC-01 from the user’s answer to the expected file contents and identifies who handles a failure. |
 | **2. Prove the workflow offline** | Terminal controls, saved state, simulated agents, budget limits, approval screens, and a local review packet. | Stop and restart at each decision. Reject a stale approval, revise a story, simulate budget exhaustion, and confirm no edit is possible before the second approval. |
 | **3. Connect the planning agents** | Seeded sample app, isolated baseline checks, controlled source reader, local Codex CLI adapter with GPT-6.3 Astra usage accounting, and three planning roles. | The agents cite real fixture files, surface the pagination ambiguity, and stop for an answer without changing the app. |
 | **4. Add scoped implementation** | Disposable workspace, patch checks, backend and frontend roles, and project checks on each change. | Demonstrate a contract mismatch and an out-of-scope edit. Both must stop the affected task. Confirm the original checkout stays unchanged. |
