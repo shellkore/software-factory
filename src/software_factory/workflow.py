@@ -38,6 +38,7 @@ STEPS = (
 
 class Run(Record):
     id: str
+    label: str = ""
     profile: ProjectProfile
     request: str = "Let users export filtered results as CSV."
     short_export: bool = False

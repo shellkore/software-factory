@@ -10,7 +10,7 @@ The seven roles and three human decisions follow [Ray Fu’s guide](https://www.
 
 ## First release
 
-Start with one operator, one trusted Git repository, and one feature at a time. Run the coordinator locally from a terminal. Use a disposable sample application with synthetic data for the first complete run. The factory is a separate tool from the application it changes.
+Start with one operator, one trusted Git repository, and one feature at a time. Use the CLI or the [local dashboard](../README.md#open-the-dashboard) to manage the same coordinator. Use a disposable sample application with synthetic data for the first complete run. The factory is a separate tool from the application it changes.
 
 **Input** — A feature request, a target repository and base commit, and an operator-approved project profile. The profile identifies source and test directories, permitted checks, excluded files, the test environment, the model, and the run budget.
 
@@ -83,7 +83,7 @@ Use a local Codex parent for each assignment and a disposable environment for pr
 
 | Layer | Selected technology | Why it fits |
 | --- | --- | --- |
-| Runtime and operator interface | [Python 3.14](https://devguide.python.org/versions/), [uv](https://docs.astral.sh/uv/concepts/projects/sync/), Typer | A terminal is enough to start a run, inspect artifacts, approve, request changes, resume, and cancel. Lock dependencies for repeatable runs. |
+| Runtime and operator interface | [Python 3.14](https://devguide.python.org/versions/), [uv](https://docs.astral.sh/uv/concepts/projects/sync/), Typer, browser JavaScript | Share the same workflow commands, decision validation, and SQLite history across the terminal and a loopback dashboard. |
 | Orchestration | Codex subagents and [LangGraph checkpoints](https://docs.langchain.com/oss/python/langgraph/interrupts) | Codex delegates to one named agent per authorized stage. LangGraph saves progress and pauses for human input. |
 | Run storage | [SQLite checkpoints](https://docs.langchain.com/oss/python/langgraph/persistence) and a private local artifact directory | Use one workflow thread per run. Store accepted revisions, decisions, and operation receipts alongside checkpoint references. Keep bulky reports and patches out of the model context. |
 | Model access | [GPT-6.3 Astra](https://developers.openai.com/api/docs/models/gpt-6.3-astra) via [local Codex CLI](https://developers.openai.com/codex/cli/) | Start an ephemeral `codex exec` parent with the existing ChatGPT sign-in. Register the selected role for that invocation and give the child its own context. |
@@ -93,6 +93,12 @@ Use a local Codex parent for each assignment and a disposable environment for pr
 | Publication | Git and [GitHub CLI](https://cli.github.com/manual/gh_api) | Let the operator authorize a new branch and draft PR. Record the resulting URL. Keep GitHub credentials outside model sessions and test environments. |
 
 **Live model policy.** Codex owns authentication. The factory never reads the login store or passes API keys to workers. The coordinator and agents run on the operator’s computer. OpenAI hosts inference and receives the approved inputs. Keep the offline walkthrough available without credentials or model access.
+
+### Local dashboard
+
+`factory ui` serves the bundled frontend on 127.0.0.1. The server reads the latest checkpoint for each run and reconstructs activity from the selected run’s handoffs and decisions. A background worker advances one workflow at a time so operators can inspect progress while Codex or Docker is running. A disconnected browser can reopen the same run.
+
+The browser submits a checkpoint version and the pending decision ticket. The server checks both against the latest state before advancing the workflow. A stale view must refresh. The host supplies the operator identity and decision time. The browser can download an approved patch but cannot execute arbitrary commands, write a chosen server path, or publish to GitHub.
 
 ### Local planning pilot
 

@@ -4,6 +4,32 @@ Software Factory turns a CSV export request into a reviewable patch for a bundle
 
 The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the locally installed Codex CLI with Python 3.14, LangGraph, Pydantic, and SQLite.
 
+## Open the dashboard
+
+From the repository root, install [uv](https://docs.astral.sh/uv/) and run the following command.
+
+```sh
+uv run --locked factory ui
+```
+
+Visit [Software Factory](http://127.0.0.1:8787) and keep the terminal open. Use `--port 8788` to choose a different port. Stop the server with Ctrl+C.
+
+The browser and CLI share `~/.software-factory/demo.sqlite3`. To use another database, set `FACTORY_DB` before starting either interface. When the database has no runs, the dashboard creates one **offline demo** and pauses at story approval. This uses scripted data and makes no model calls.
+
+| Task | In the dashboard |
+| --- | --- |
+| Start a run | Choose **New run**, give it an optional label, and choose **Offline demo**, **Codex plan**, or **Codex build**. Set the total attempt limit. All three use the bundled CSV request. |
+| Monitor work | Open a run and select a robot to see its persona, handoffs, attempts, and reported usage. The activity feed refreshes every two seconds while the tab is visible. |
+| Make decisions | **Approvals** lists every pending decision. Review the requirements, technical brief, and final candidate. You can record a note, change the export scope, extend the budget, retry a failed worker, or cancel at a decision point. Notes stay in the decision history. |
+| Review an implementation | Open **Changes** for the live build diff. Choose **Start verification** from Overview and inspect **Checks** for the criterion results and validator findings. Demo runs show simulated summaries. |
+| Save the result | Approving a verified build enables **Download patch**. [GitHub publication](#export-or-publish-a-draft) remains a separate CLI action with its own approval. |
+
+Use one operator and one active assignment at a time. Avoid advancing the same run from the CLI while the dashboard is working on it. The server listens on the local machine only. It has no account login and is intended for a trusted, single-user computer. Keep it off shared networks and public tunnels.
+
+Live runs require the [Codex and Docker setup](#run-the-local-agents) below. The browser uses packaged HTML, CSS, JavaScript, and SVG with no separate frontend installation.
+
+To exercise the UI with scripted agents, install Chrome and set `FACTORY_BROWSER_TEST=1` for `uv run --locked --with playwright pytest -q tests/test_dashboard.py`. The test uses a temporary database and never publishes.
+
 ## Codex subagents
 
 All seven [project personas](.codex/agents/) are active in the CSV pilot. They define each subagent’s description, instructions, model, and reasoning effort. Edit the corresponding TOML file and run `uv run --locked factory agents` to validate the definitions and see their revision IDs. This command makes no model calls. Source checkouts read the files on each invocation. Rebuild and reinstall a packaged release to pick up changes.

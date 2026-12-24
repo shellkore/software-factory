@@ -22,6 +22,9 @@ def interface(scope: Scope) -> str:
 
 def current_build(history: tuple[Handoff, ...]) -> tuple[Handoff, ...]:
     for index in range(len(history) - 1, -1, -1):
+        if history[index].document.role == Role.WRITER:
+            # A revised story retires the previous brief and its changes immediately.
+            return ()
         if history[index].document.role == Role.MANAGER:
             return history[index + 1 :]
     return ()

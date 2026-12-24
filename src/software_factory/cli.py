@@ -1,37 +1,31 @@
 """Terminal controls for sample planning, builds, verification and draft publication."""
 
-import getpass
 import json
-import os
-from contextlib import contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
-from uuid import uuid4
 
 import typer
-from langgraph.checkpoint.sqlite import SqliteSaver
-from langgraph.types import Command
-from langsmith import tracing_context
 
-from . import baseline, codex, demo, engineering, personas, planning, publication, review
-from .contracts import Decision, Role
-from .workflow import Run, workflow
+from . import baseline, codex, engineering, personas, publication, review
+from .contracts import Role
+from .operations import command, database, execute, new_run, session
+from .workflow import Run
 
 app = typer.Typer(
     no_args_is_help=True, help="Plan, build, verify and review the sample with local Codex agents."
 )
 
 
-def database() -> Path:
-    return Path(os.environ.get("FACTORY_DB", Path.home() / ".software-factory" / "demo.sqlite3"))
+@app.command()
+def ui(port: int = typer.Option(8787, min=1, max=65535)):
+    """Serve the local dashboard on 127.0.0.1."""
+    from .dashboard import server
 
-
-@contextmanager
-def session(run_id: str):
-    path = database()
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with tracing_context(enabled=False), SqliteSaver.from_conn_string(str(path)) as saver:
-        yield workflow(saver), {"configurable": {"thread_id": run_id}}
+    try:
+        with server(port) as httpd:
+            typer.echo(f"Software Factory at http://127.0.0.1:{port} (Ctrl+C to stop)")
+            httpd.serve_forever()
+    except OSError as error:
+        raise typer.BadParameter(str(error)) from error
 
 
 def load(graph, config):
@@ -207,16 +201,15 @@ def build(budget: int = typer.Option(..., min=1), timeout: int = typer.Option(24
 
 
 def start_pilot(budget: int, timeout: int, implement: bool):
-    report = preflight(timeout)
+    typer.echo(f"Bundled sample only: {', '.join(baseline.FILES)}")
     try:
+        run = new_run("build" if implement else "plan", budget, timeout)
+        typer.echo(
+            f"{run.pilot.baseline.tests} baseline checks passed | snapshot {run.profile.base}"
+        )
         typer.echo(f"Local Codex: {codex.executable()}")
     except baseline.Blocked as error:
         raise typer.BadParameter(str(error)) from error
-    run = Run(
-        id=uuid4().hex,
-        profile=planning.profile(budget),
-        pilot=planning.Pilot(baseline=report, timeout=timeout, implement=implement),
-    )
     typer.echo(f"Starting {run.id} using {run.profile.model} with hosted inference.")
     with session(run.id) as (graph, config):
         graph.invoke({"run": run.model_dump(mode="json")}, config)
@@ -229,7 +222,7 @@ def start(
     short_export: bool = typer.Option(False, help="Simulate an export capped at 20 rows."),
 ):
     """Start the CSV example and stop for the first decision."""
-    run = Run(id=uuid4().hex, profile=demo.profile(budget), short_export=short_export)
+    run = new_run("demo", budget, short_export=short_export)
     with session(run.id) as (graph, config):
         graph.invoke({"run": run.model_dump(mode="json")}, config)
         display(graph, config)
@@ -240,11 +233,11 @@ def verify(run_id: str):
     """Run the test verifier and validator against a finished build."""
     with session(run_id) as (graph, config):
         run, snapshot = load(graph, config)
-        if not run.pilot or not run.pilot.implement or run.stage != "built" or snapshot.next:
-            raise typer.BadParameter("Expected a finished build")
-        run = run.model_copy(update={"stage": Role.VERIFIER.value})
-        graph.update_state(config, {"run": run.model_dump(mode="json")}, as_node="operator")
-        graph.invoke(None, config)
+        try:
+            operation = command(run, snapshot, "verify")
+        except ValueError as error:
+            raise typer.BadParameter(str(error)) from error
+        execute(graph, config, operation)
         display(graph, config)
 
 
@@ -306,24 +299,13 @@ def decide(
     """Apply an action to the pending ticket printed by show."""
     with session(run_id) as (graph, config):
         run, snapshot = load(graph, config)
-        if not snapshot.interrupts or ticket != snapshot.interrupts[0].id:
-            raise typer.BadParameter("Stale ticket or no pending decision")
         try:
-            decision = Decision(
-                actor=getpass.getuser(),
-                at=datetime.now(UTC),
-                gate=run.waiting,
-                ticket=ticket,
-                revision=len(run.history),
-                action=action,
-                scope=scope,
-                budget=budget,
-                comment=comment,
+            if action in ("resume", "verify"):
+                raise ValueError("Expected a decision")
+            operation = command(
+                run, snapshot, action, ticket=ticket, scope=scope, budget=budget, comment=comment
             )
-            # Validate before passing the answer to the checkpointer. Invalid
-            # answers must leave the pending interrupt available for another try.
-            run.decide(decision)
         except ValueError as error:
             raise typer.BadParameter(str(error)) from error
-        graph.invoke(Command(resume={ticket: decision.model_dump(mode="json")}), config)
+        execute(graph, config, operation)
         display(graph, config)

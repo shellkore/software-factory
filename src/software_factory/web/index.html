@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="factory-token" content="__SESSION_TOKEN__" />
+    <title>Software Factory</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <aside id="sidebar" aria-label="Workspace"></aside>
+    <button id="veil" data-action="nav" aria-label="Close navigation"></button>
+    <main>
+      <header id="top"></header>
+      <div id="notice" role="status"></div>
+      <div id="content"><p class="muted">Connecting to the local factory…</p></div>
+    </main>
+    <dialog id="dialog"></dialog>
+    <div id="toast" role="status"></div>
+  </body>
+</html>
