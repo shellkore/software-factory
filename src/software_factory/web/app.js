@@ -1,4 +1,5 @@
 import { bot, icon } from './art.js';
+import { connectGraph, gateNames, graph, switchView } from './graph.js';
 
 const $ = (selector) => document.querySelector(selector);
 const esc = (value) =>
@@ -71,9 +72,14 @@ let data,
   locked = false,
   modalTarget;
 let dismissed = null;
+let compact = localStorage.getItem('factory-view') === 'compact';
+let nextRefresh,
+  pending,
+  goToTask = false;
 
-async function api(path, body) {
+async function api(path, body, signal) {
   const response = await fetch('/api/' + path, {
+    signal,
     method: body ? 'POST' : 'GET',
     headers: { 'X-Factory-Token': token, 'Content-Type': 'application/json' },
     body: body ? JSON.stringify(body) : undefined,
@@ -101,28 +107,40 @@ function navigate() {
   refresh(true);
 }
 async function refresh(force = false) {
+  clearTimeout(nextRefresh);
+  pending?.abort();
+  pending = new AbortController();
   const call = ++serial;
+  let delay = 20;
   try {
-    const state = await api('state?run=' + selected);
-    if (call !== serial) return;
+    const after = !force && lastRender && data?.cursor ? '&after=' + data.cursor : '';
+    const state = await api('state?run=' + selected + after, null, pending.signal);
+    if (call !== serial || !state) return;
     if (!selected && state.current) {
       selected = state.current.id;
       if (page === 'run') history.replaceState(null, '', link(state.current, tab));
     }
-    const digest = JSON.stringify(state);
+    const digest = JSON.stringify(state, (key, value) => (key === 'cursor' ? undefined : value));
     $('#notice').textContent = '';
-    if (!force && digest === lastRender) return;
+    if (!force && digest === lastRender) {
+      // Writes can advance the SQLite cursor without changing the displayed run.
+      data.cursor = state.cursor;
+      return;
+    }
     lastRender = digest;
     data = state;
     run = data.current;
     render();
   } catch (err) {
-    if (call === serial) {
+    if (call === serial && !pending.signal.aborted) {
+      delay = 2000;
       $('#notice').textContent = 'Updates paused. ' + err.message;
       lastRender = '';
       const live = $('#live');
       if (live) live.textContent = 'Disconnected';
     }
+  } finally {
+    if (call === serial && !document.hidden) nextRefresh = setTimeout(() => refresh(), delay);
   }
 }
 function status(r) {
@@ -196,6 +214,8 @@ function render() {
   const focused = document.activeElement;
   const focusKey = focused?.dataset?.action;
   const search = $('#filter')?.value;
+  const offset = $('.canvas-frame')?.scrollTop ?? 0;
+  const previous = $('.step[aria-current]')?.dataset.step;
   $('#sidebar').innerHTML = sidebar();
   const crumbs =
     page === 'run'
@@ -221,11 +241,23 @@ function render() {
     );
   else html = empty('folder', 'Run unavailable', '<a href="#runs">Return to all runs</a>');
   $('#content').innerHTML = alert + html;
+  connectGraph(run);
+  const frame = $('.canvas-frame');
+  if (frame) {
+    const current = frame.querySelector('[aria-current]');
+    frame.scrollTop =
+      current && previous !== current.dataset.step
+        ? current.getBoundingClientRect().top -
+          frame.getBoundingClientRect().top -
+          frame.clientHeight / 2 +
+          32
+        : offset;
+  }
+  if (goToTask) focusTask();
   if (modal.open && modal.dataset.live && run?.id === modalTarget?.id) {
     const body = modal.querySelector('.dialog-body');
     const expanded = [...body.querySelectorAll('details')].map((d) => d.open);
-    body.innerHTML =
-      modal.dataset.live === 'events' ? events() : agentDetail(Number(modal.dataset.live));
+    body.innerHTML = inspector(modal.dataset.live);
     body.querySelectorAll('details').forEach((d, i) => {
       d.open = !!expanded[i];
     });
@@ -288,7 +320,7 @@ function pipeline() {
   const n = roles.filter((r) => agentStatus(r)[0] === 'green').length;
   const total = run.mode === 'plan' ? 3 : 7;
   return `<section class="card pipeline"><div class="row"><h2>Agent pipeline</h2>
-    <span class="progress">${n} of ${total} completed <progress max="${total}" value="${n}"></progress></span></div>
+    <span class="progress">${n} of ${total} completed <progress max="${total}" value="${n}"></progress></span>${switchView(true)}</div>
     <div class="track">${roles
       .map((role, i) => {
         const [color, text] = agentStatus(role);
@@ -308,7 +340,7 @@ function detail() {
   return `<section class="heading"><div class="row"><div class="title"><h1>${esc(run.label)}</h1>
     ${badge(...status(run))}</div>${tool('more', 'Run options', 'more')}</div>
     <div class="meta">${meta.map(([symbol, text]) => `<span>${icon(symbol, 16)}${esc(text)}</span>`).join('')}</div></section>
-    ${pipeline()}
+    ${compact ? pipeline() : graph(run, roles, names, agentStatus, currentHandoffs())}
     <div class="columns"><section class="card review">
     <nav class="tabs" aria-label="Run details">${Object.entries(tabs)
       .map(([key, text]) => {
@@ -751,7 +783,130 @@ function decision(action) {
     confirm,
   );
 }
+function focusTask() {
+  goToTask = false;
+  const target = $('.review');
+  if (!target) return;
+  target.tabIndex = -1;
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start' });
+}
+
+function inspector(key) {
+  if (key === 'events') return events();
+  if (key === 'repairs') {
+    const { repairs, limit, stopped } = run.flow;
+    let result = `<p>The validator routes the first blocking finding to its owner. Engineering fixes go straight to the test verifier. The validator then reviews the new evidence. A repeated finding or ${limit} repair rounds ends automatic repairs.</p>`;
+    if (stopped) result += `<p class="warning">${esc(stopped)}. Approval is blocked.</p>`;
+    if (!repairs.length) return result + '<p>No repairs for the current brief.</p>';
+    return (
+      result +
+      repairs
+        .map((r, i) => {
+          const item = run.history.find((h) => h.revision === r.revision)?.document;
+          const finding = item?.findings.find((f) => f.severity === 'blocking');
+          const recheck = run.history.find((h) => h.revision === r.rechecked)?.document;
+          const failed = recheck?.findings.some((f) => f.severity === 'blocking');
+          const state = recheck
+            ? failed
+              ? badge('red', 'Still blocked')
+              : badge('green', 'Passed recheck')
+            : run.stage === 'cancelled'
+              ? badge('grey', 'Cancelled')
+              : run.active
+                ? badge('blue', 'In progress')
+                : badge('amber', 'Paused');
+          return `<article><div class="trace-title"><h3>Repair ${i + 1} · ${esc(r.criterion)}</h3>${state}</div>
+        <p>Validator → ${roleName(r.owner)}${r.owner === 'test-verifier' ? '' : ' → Test verifier'} → Validator</p>
+        ${fields([
+          ['Finding', finding?.evidence],
+          ['Correction', finding?.correction],
+          ['Routed', `#${r.revision} · ${formatTime(run.times[r.revision])}`],
+          ['Rechecked', r.rechecked ? `#${r.rechecked} · ${formatTime(run.times[r.rechecked])}` : null],
+        ])}
+        ${button('agent-' + roles.indexOf(r.owner), 'Inspect ' + roleName(r.owner), 'arrow', 'text')}</article>`;
+        })
+        .join('')
+    );
+  }
+  if (key === 'revisions' || key.startsWith('gate-')) {
+    const gate = key.slice(5);
+    const description = {
+      question: 'Select the rows the CSV should contain before the story writer starts.',
+      story: 'The approved story goes to the project manager for a technical brief.',
+      brief:
+        run.mode === 'plan'
+          ? 'Approving the brief completes the plan.'
+          : 'Approval authorizes the engineering assignments.',
+      built: 'After both engineers finish, inspect the diff and start verification from Overview.',
+      review: 'Final approval requires passing checks and no blocking findings.',
+    };
+    if (gate === 'built') {
+      const first = currentHandoffs().find((h) => h.document.role === 'test-verifier');
+      return (
+        blocks([description.built]) +
+        (first
+          ? fields([['First report', `#${first.revision} · ${formatTime(run.times[first.revision])}`]])
+          : '') +
+        (run.stage === 'built' && !run.active
+          ? button('goto-task', 'Review build', 'arrow', 'primary')
+          : '')
+      );
+    }
+    const revisions = key === 'revisions';
+    const history = run.decisions.filter((d) => (revisions ? d.action === 'revise' : d.gate === gate));
+    const intro = revisions
+      ? 'A scope change returns the run to the story writer. The new story and brief need fresh approvals.'
+      : description[gate];
+    return (
+      blocks([intro]) +
+      (run.gate === gate ? button('goto-task', 'Review decision', 'arrow', 'primary') : '') +
+      (history.length
+        ? history
+            .slice()
+            .reverse()
+            .map(
+              (d) => `<article><h3>${gates[d.gate]} · ${esc(d.action)}</h3>
+       ${fields([
+         ['Revision', d.revision],
+         ['Operator', d.actor],
+         ['Recorded', formatDate(d.at)],
+         ['Scope', d.scope],
+         ['Note', d.comment],
+       ])}</article>`,
+            )
+            .join('')
+        : '<p>No decisions recorded yet.</p>')
+    );
+  }
+  return agentDetail(Number(key));
+}
+
 function handle(action) {
+  if (action === 'compact' || action === 'graph') {
+    compact = action === 'compact';
+    localStorage.setItem('factory-view', action);
+    render();
+    return;
+  }
+  if (action === 'goto-task') {
+    modal.close();
+    if (tab === 'overview') focusTask();
+    else {
+      goToTask = true;
+      location.hash = link(run);
+    }
+    return;
+  }
+  if (action === 'repairs' || action === 'revisions' || action.startsWith('gate-')) {
+    const title =
+      action === 'repairs'
+        ? 'Repair loops'
+        : action === 'revisions'
+          ? 'Scope revisions'
+          : gateNames[action.slice(5)];
+    return openDialog(title, inspector(action), null, '', action);
+  }
   if (action === 'nav') {
     document.body.classList.toggle('nav-open');
     return;
@@ -799,7 +954,7 @@ function handle(action) {
       'Operator guide',
       `<h3>Start a run</h3>
     <p>Choose Offline demo for scripted decisions, Codex plan for a technical brief, or Codex build for implementation and verification. All three use the filtered-results CSV pilot.</p>
-    <h3>Monitor agents</h3><p>Select any robot to inspect its persona, handoffs and attempts. The dashboard checks for activity every two seconds.</p>
+    <h3>Read the graph</h3><p>Arrows follow the run from left to right, then back across the second row. Select a robot for handoffs or a diamond for a decision. Purple dashed paths show possible returns. Solid purple marks a route the run took. The graph updates when LangGraph saves a checkpoint.</p>
     <h3>Review decisions</h3><p>Choose a scope, then approve or revise the story and technical brief. Run verification on a finished build. Inspect Changes and Checks before final approval.</p>
     <h3>Local workspace</h3><p>The CLI and browser share a SQLite database. Use one operator at a time. Your notes are saved locally and never issued as new agent instructions.</p>
     <code>uv run --locked factory ui</code>`,
@@ -868,9 +1023,10 @@ document.addEventListener('keydown', (e) => {
 });
 window.addEventListener('hashchange', navigate);
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) refresh();
+  if (!document.hidden) refresh(true);
+  else {
+    clearTimeout(nextRefresh);
+    pending?.abort();
+  }
 });
 navigate();
-setInterval(() => {
-  if (!document.hidden) refresh();
-}, 2000);

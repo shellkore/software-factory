@@ -19,7 +19,7 @@ The browser and CLI share `~/.software-factory/demo.sqlite3`. To use another dat
 | Task | In the dashboard |
 | --- | --- |
 | Start a run | Choose **New run**, give it an optional label, and choose **Offline demo**, **Codex plan**, or **Codex build**. Set the total attempt limit. All three use the bundled CSV request. |
-| Monitor work | Open a run and select a robot to see its persona, handoffs, attempts, and reported usage. The activity feed refreshes every two seconds while the tab is visible. |
+| Monitor work | Open a run in **Graph** view. Select a robot to see its persona, handoffs, attempts, and reported usage. Select a diamond to inspect a decision. **Compact** switches back to the agent strip. |
 | Make decisions | **Approvals** lists every pending decision. Review the requirements, technical brief, and final candidate. You can record a note, change the export scope, extend the budget, retry a failed worker, or cancel at a decision point. Notes stay in the decision history. |
 | Review an implementation | Open **Changes** for the live build diff. Choose **Start verification** from Overview and inspect **Checks** for the criterion results and validator findings. Demo runs show simulated summaries. |
 | Save the result | Approving a verified build enables **Download patch**. [GitHub publication](#export-or-publish-a-draft) remains a separate CLI action with its own approval. |
@@ -29,6 +29,16 @@ Use one operator and one active assignment at a time. Avoid advancing the same r
 Live runs require the [Codex and Docker setup](#run-the-local-agents) below. The browser uses packaged HTML, CSS, JavaScript, and SVG with no separate frontend installation.
 
 To exercise the UI with scripted agents, install Chrome and set `FACTORY_BROWSER_TEST=1` for `uv run --locked --with playwright pytest -q tests/test_dashboard.py`. The test uses a temporary database and never publishes.
+
+### Read the LangGraph workflow
+
+Follow the arrows across the top row and back along the second row. On phones the graph runs vertically. Green marks completed steps, blue marks running work, amber marks a pause for input, and red marks a failure or blocked review. The link below the graph takes you to the pending task. Selecting a node never approves it.
+
+- **Scope revisions** send a changed requirement back to the story writer. Select the revision count to see the originating gate and operator note.
+- **Repair loops** appear on Codex builds. Dashed purple paths show possible returns. Solid purple paths show recorded routing. Select the loop count to inspect the finding, responsible agent, correction requested, and result of the next validation. Repeated findings or two unsuccessful rounds stop automatic repair.
+- **Planning** ends at brief approval. **Offline demos** use simulated handoffs and manual scope revisions. Only a build pauses for explicit verification and supports automatic repair.
+
+Start work from the dashboard to see running assignments. The visible tab watches the shared SQLite database for new LangGraph checkpoints, including changes saved from the CLI. A refresh restores the graph from the saved run. Model tokens are not streamed.
 
 ## Codex subagents
 

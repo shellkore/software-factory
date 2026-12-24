@@ -1,0 +1,384 @@
+/* A run diagram made of native buttons and a separate SVG connection layer. */
+.workflow {
+  overflow: hidden;
+}
+.workflow-head {
+  padding: 15px 21px;
+  flex-wrap: wrap;
+}
+.view-select {
+  display: flex;
+  align-items: center;
+  padding: 3px;
+  background: #eff2f8;
+  border-radius: 9px;
+  gap: 2px;
+}
+.view-select button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #63718c;
+  border-radius: 6px;
+  line-height: 1.25;
+}
+.view-select button:hover {
+  color: var(--blue);
+}
+.view-select [aria-pressed='true'] {
+  background: white;
+  color: #4552dc;
+  box-shadow: 0 1px 4px #1524561c;
+}
+.pipeline > .row {
+  flex-wrap: wrap;
+}
+.pipeline .progress {
+  margin-left: auto;
+  margin-right: 10px;
+}
+.canvas-frame {
+  border-block: 1px solid var(--line);
+  background: #f9fbff;
+}
+.canvas {
+  display: grid;
+  gap: 44px;
+  position: relative;
+  padding: 24px clamp(18px, 2.1vw, 38px);
+  background: radial-gradient(#dce2ef 0.8px, transparent 1px) 0 0/14px 14px;
+}
+.canvas.build {
+  padding-bottom: 48px;
+}
+.canvas.plan {
+  padding-bottom: 46px;
+}
+.lane {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: clamp(22px, 2.45vw, 46px);
+}
+.lane.reverse {
+  direction: rtl;
+}
+.step {
+  direction: ltr;
+  position: relative;
+  background: white;
+  border: 1px solid #d9e0ed;
+  box-shadow: 0 2px 4px #1f29520a;
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 106px;
+  gap: 4px;
+  min-width: 0;
+}
+.step:hover {
+  border-color: #8189ee;
+  box-shadow: 0 3px 8px #343dc00f;
+}
+.step .sprite {
+  height: 44px;
+  width: 44px;
+}
+.step strong {
+  font-weight: 600;
+  color: #202e4b;
+  font-size: 13px;
+  line-height: 1.3;
+}
+.step small {
+  font-size: 11.5px;
+  font-weight: 500;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tone);
+}
+.step small svg {
+  stroke-width: 2.5;
+}
+.step small i {
+  height: 6px;
+  width: 6px;
+  background: var(--spot);
+  border-radius: 50%;
+}
+.step.green {
+  border-color: #a9dece;
+}
+.step[aria-current] {
+  border-color: var(--spot);
+  box-shadow: 0 0 0 3px var(--wash);
+}
+.step[aria-current].blue small i {
+  animation: pulse 1s infinite alternate;
+}
+.step[aria-current].amber {
+  background: #fffbf2;
+}
+.step.gate {
+  border-style: dashed;
+}
+.step.gate[aria-current],
+.step.gate.green {
+  border-style: solid;
+}
+.diamond {
+  background: var(--wash);
+  height: 30px;
+  width: 30px;
+  display: grid;
+  place-items: center;
+  margin: 7px 0;
+  transform: rotate(45deg);
+  border-radius: 7px;
+}
+.diamond svg {
+  transform: rotate(-45deg);
+}
+.routes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.wire {
+  fill: none;
+  stroke-width: 1.8;
+  stroke-linejoin: round;
+}
+.wire.next {
+  stroke-dasharray: 4 3;
+}
+.wire.revise {
+  stroke-dasharray: 4 4;
+  stroke-width: 1.4;
+}
+.wire.repair {
+  stroke-width: 2.25;
+}
+.wire.moving {
+  stroke-dasharray: 5 4;
+  animation: travel 0.65s linear infinite;
+}
+@keyframes travel {
+  to {
+    stroke-dashoffset: -18;
+  }
+}
+.graph-bar,
+.where,
+.where button,
+.loop-links,
+.loop-links button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.graph-bar {
+  padding: 12px 20px;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 550;
+}
+.where {
+  color: #495771;
+}
+.where button {
+  font-weight: 600;
+  color: #404dd7;
+}
+.where span {
+  font-weight: 400;
+  color: var(--muted);
+}
+.loop-links button {
+  color: #6853ad;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.loop-links button:hover,
+.loop-links .repairing {
+  background: #f2edff;
+}
+.where button:hover {
+  text-decoration: underline;
+}
+.trace-title {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.trace-title .pill {
+  font-size: 11px;
+}
+.route-label {
+  position: absolute;
+  top: 141px;
+  left: 55%;
+  transform: translateX(-50%);
+  border-radius: 12px;
+  padding: 2px 9px;
+  background: #f1edff;
+  color: #604c9c;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.route-label.return {
+  top: auto;
+  bottom: 14px;
+  left: 66.67%;
+}
+.canvas.demo .route-label {
+  left: 60%;
+}
+.canvas.build .route-label:not(.return),
+.canvas.plan .route-label {
+  left: 50%;
+}
+.route-label:hover {
+  background: #e2dcff;
+}
+@media (max-width: 1250px) {
+  .step strong {
+    font-size: 12px;
+  }
+  .canvas.build .step strong {
+    max-width: 80px;
+    min-height: 29px;
+    display: grid;
+    place-items: center;
+  }
+  .canvas.build .step {
+    gap: 2px;
+  }
+  .canvas.build .step .sprite {
+    width: 40px;
+    height: 40px;
+  }
+}
+@media (max-width: 1100px) {
+  .step strong {
+    font-size: 12px;
+    max-width: 80px;
+    min-height: 29px;
+    display: grid;
+    place-items: center;
+  }
+  .step {
+    gap: 2px;
+  }
+  .loop-links {
+    gap: 2px;
+  }
+}
+@media (max-width: 800px) {
+  .canvas-frame {
+    max-height: 440px;
+    overflow-y: auto;
+  }
+  .canvas,
+  .canvas.build,
+  .canvas.plan {
+    gap: 22px;
+    padding: 16px 35px;
+  }
+  .lane {
+    gap: 22px;
+    grid-auto-flow: row;
+    grid-template-columns: 1fr;
+  }
+  .step {
+    height: 54px;
+    display: flex;
+    flex-direction: row;
+    padding: 5px 12px;
+    justify-content: flex-start;
+    gap: 12px;
+  }
+  .step .sprite,
+  .canvas.build .step .sprite {
+    width: 36px;
+    height: 36px;
+  }
+  .step .diamond {
+    height: 26px;
+    width: 26px;
+    border-radius: 5px;
+    margin: 0 5px;
+  }
+  .step strong,
+  .canvas.build .step strong {
+    font-size: 13px;
+    max-width: none;
+    min-height: 0;
+    text-align: left;
+  }
+  .step small {
+    margin-left: auto;
+  }
+  .route-label {
+    display: none;
+  }
+  .graph-bar {
+    padding: 10px 14px;
+  }
+  .workflow-head {
+    padding: 13px;
+  }
+  .workflow-head h2 {
+    font-size: 15px;
+  }
+  .view-select button {
+    padding: 7px 10px;
+  }
+  .pipeline > .row .progress {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .view-select svg {
+    display: none;
+  }
+  .view-select button {
+    font-size: 12px;
+    padding: 6px 8px;
+  }
+  .where {
+    width: 100%;
+  }
+  .step,
+  .canvas.build .step {
+    padding: 4px 8px;
+    gap: 7px;
+  }
+  .step strong,
+  .canvas.build .step strong {
+    font-size: 12px;
+  }
+  .loop-links button {
+    padding: 3px;
+    font-size: 11.5px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wire.moving,
+  .step[aria-current].blue small i {
+    animation: none;
+  }
+}

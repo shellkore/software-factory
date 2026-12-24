@@ -4,7 +4,9 @@ import getpass
 import json
 import logging
 import secrets
+import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -17,7 +19,7 @@ from pydantic import Field, ValidationError
 
 from . import baseline, engineering, personas, publication, review
 from .contracts import MODEL, Record, Role, Scope
-from .operations import command, execute, new_run, session, start_run
+from .operations import command, database, execute, new_run, session, start_run
 from .workflow import Run
 
 WEB = Path(__file__).with_name("web")
@@ -26,6 +28,8 @@ STATIC = {
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
     "/art.js": ("art.js", "text/javascript"),
+    "/graph.js": ("graph.js", "text/javascript"),
+    "/graph.css": ("graph.css", "text/css"),
     "/mark.svg": ("mark.svg", "image/svg+xml"),
 }
 LOG = logging.getLogger(__name__)
@@ -101,15 +105,49 @@ def summary(run, snapshot, active):
     }
 
 
+def workflow_trace(run, stages):
+    """Report the coordinator's actual routing after each validation in this brief."""
+    reviews = [
+        h
+        for h in engineering.current_build(run.history)
+        if h.document.role == Role.VALIDATOR and run.stage != Role.WRITER
+    ]
+    repairs = []
+    stopped = None
+    if run.pilot and run.pilot.implement:
+        for i, handoff in enumerate(reviews):
+            finding = next((f for f in handoff.document.findings if f.severity == "blocking"), None)
+            if not finding:
+                continue
+            target = stages.get(handoff.revision)
+            if target == "review":
+                stopped = "Repair limit reached" if i >= review.REPAIR_LIMIT else "Repeated finding"
+            elif target in (Role.BACKEND, Role.FRONTEND, Role.VERIFIER):
+                repairs.append(
+                    {
+                        "revision": handoff.revision,
+                        "owner": target,
+                        "criterion": finding.criterion,
+                        "rechecked": reviews[i + 1].revision if i + 1 < len(reviews) else None,
+                    }
+                )
+    return {"path": run.path, "repairs": repairs, "limit": review.REPAIR_LIMIT, "stopped": stopped}
+
+
 def details(graph, run, snapshot, info):
     # Old CLI records don't have per-role timestamps. The first checkpoint
     # containing a handoff is the time that the coordinator accepted it.
     times = {}
+    stages = {}
     for record in graph.checkpointer.list({"configurable": {"thread_id": run.id}}):
         checkpoint = record.checkpoint
         state = checkpoint["channel_values"].get("run")
         if state:
-            times[len(state.get("history", []))] = checkpoint["ts"]
+            revision = len(state.get("history", []))
+            times[revision] = checkpoint["ts"]
+            # Newest first. Keep the earliest state for this handoff, before
+            # later operator decisions can change the next destination.
+            stages[revision] = state.get("stage")
     current = engineering.current_build(run.history)
     patch = None
     problem = None
@@ -128,6 +166,7 @@ def details(graph, run, snapshot, info):
         **info,
         "started": times.get(0),
         "times": times,
+        "flow": workflow_trace(run, stages),
         "request": run.request,
         "repository": run.profile.repository,
         "scope": run.scope,
@@ -147,7 +186,7 @@ class Dashboard:
     """One operator and one background assignment at a time. Reads remain available."""
 
     def __init__(self):
-        self.lock = threading.Lock()
+        self.lock = threading.Condition()
         self.pool = ThreadPoolExecutor(max_workers=1)
         self.job = None
         self.failure = None
@@ -155,9 +194,35 @@ class Dashboard:
             empty = not threads(graph)
         if empty:
             start_run(new_run("demo", 7))
+        self.watcher = sqlite3.connect(database(), check_same_thread=False)
+        self.generation = 0
+        self.stopping = False
 
-    def state(self, selected=None):
+    def _cursor(self):
+        # Compare data_version on the same reader. This also sees CLI checkpoints.
+        version = self.watcher.execute("PRAGMA data_version").fetchone()[0]
+        return f"{version}-{self.generation}"
+
+    def _changed(self):
+        self.generation += 1
+        self.lock.notify_all()
+
+    def close(self):
         with self.lock:
+            self.stopping = True
+            self.lock.notify_all()
+            self.watcher.close()
+        self.pool.shutdown()
+
+    def state(self, selected=None, after=None):
+        with self.lock:
+            deadline = time.monotonic() + 8
+            while not self.stopping and after == (cursor := self._cursor()):
+                if time.monotonic() >= deadline:
+                    return None
+                self.lock.wait(0.2)
+            if self.stopping:
+                return None
             job, failure = self.job, self.failure
         rows = []
         detail = None
@@ -172,6 +237,7 @@ class Dashboard:
                 if rid == selected or (not selected and len(rows) == 1):
                     detail = details(graph, run, snapshot, info)
         return {
+            "cursor": cursor,
             "runs": rows,
             "current": detail,
             "job": job,
@@ -195,6 +261,7 @@ class Dashboard:
                 job = {"id": rid, "action": request.action}
             self.failure = None
             self.job = job
+            self._changed()
             self.pool.submit(self._work, rid, request)
             return {"id": rid}
 
@@ -235,6 +302,7 @@ class Dashboard:
             with self.lock:
                 self.failure = {"id": rid, "message": error} if error else None
                 self.job = None
+                self._changed()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -282,11 +350,18 @@ class Handler(BaseHTTPRequestHandler):
         if url.path != "/api/state":
             return self.send(404, {"error": "Unknown endpoint"})
         try:
-            state = self.server.app.state(parse_qs(url.query).get("run", [None])[0])
+            query = parse_qs(url.query)
+            state = self.server.app.state(
+                query.get("run", [None])[0], query.get("after", [None])[0]
+            )
         except Exception:
             LOG.exception("Could not load run history")
             return self.send(500, {"error": "Unable to read SQLite history. Check the terminal."})
-        self.send(200, state)
+        try:
+            self.send(200, state)
+        except ConnectionAbortedError, ConnectionResetError, BrokenPipeError:
+            # A navigation or tab close cancels the outstanding update request.
+            pass
 
     def do_POST(self):
         if not self.authorized(True):
@@ -315,4 +390,4 @@ def server(port):
         try:
             yield httpd
         finally:
-            httpd.app.pool.shutdown()
+            httpd.app.close()

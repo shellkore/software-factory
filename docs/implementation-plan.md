@@ -100,6 +100,10 @@ Use a local Codex parent for each assignment and a disposable environment for pr
 
 The browser submits a checkpoint version and the pending decision ticket. The server checks both against the latest state before advancing the workflow. A stale view must refresh. The host supplies the operator identity and decision time. The browser can download an approved patch but cannot execute arbitrary commands, write a chosen server path, or publish to GitHub.
 
+The [interactive workflow diagram](../README.md#read-the-langgraph-workflow) uses the coordinator’s run path. It displays the operator node as separate decision gates. For each blocking validation, the first checkpoint containing that handoff records the route taken. This distinguishes a return to an agent from a stop at human review. A new brief starts a fresh repair count.
+
+While the page is visible, the browser keeps an update request open. Worker changes wake it immediately. A shared SQLite reader checks for new commits every 200 milliseconds, including CLI decisions. The browser reconnects after each update or idle timeout and requests a fresh snapshot when the tab becomes visible.
+
 ### Local planning pilot
 
 1. Verify the contents of the three bundled source files against a fixed digest. Run the list behavior checks in a non-root, network-disabled container using an image pinned by digest. A changed snapshot or failing baseline stops the run before a model call.

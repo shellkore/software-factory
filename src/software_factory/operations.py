@@ -12,7 +12,7 @@ from langgraph.types import Command
 from langsmith import tracing_context
 
 from . import baseline, codex, demo, planning
-from .contracts import Decision, Role
+from .contracts import Decision
 from .workflow import Run, workflow
 
 
@@ -71,7 +71,7 @@ def command(
     if action == "verify":
         if not run.pilot or not run.pilot.implement or run.stage != "built" or snapshot.next:
             raise ValueError("Expected a finished build")
-        return run.model_copy(update={"stage": Role.VERIFIER.value})
+        return run.model_copy(update={"stage": run.next_step()})
     if action == "resume":
         if not snapshot.next or snapshot.interrupts:
             raise ValueError("This run is not interrupted")

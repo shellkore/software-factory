@@ -19,6 +19,7 @@ from .contracts import (
 )
 
 TEST_FILE = "acceptance/test_export.py"
+REPAIR_LIMIT = 2
 CHECKS = {
     "baseline": "3 list regressions passed for pagination, filters, accounts and sort.",
     "service-tests": "CSV IDs matched scope and sort in both directions, south/open and north/closed.",
@@ -148,7 +149,7 @@ def next_stage(history: tuple[Handoff, ...]) -> str:
     reviews = [
         h.document for h in engineering.current_build(history) if isinstance(h.document, Validation)
     ]
-    if len(reviews) >= 3:
+    if len(reviews) > REPAIR_LIMIT:
         return "review"
     for issue in reviews[-1].findings:
         if issue.severity == "blocking":

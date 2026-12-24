@@ -21,19 +21,23 @@ from .contracts import (
 )
 from .planning import Pilot
 
-STEPS = (
+BUILD_PATH = (
     Role.RESEARCHER,
+    "question",
     Role.WRITER,
     "story",
     Role.MANAGER,
     "brief",
     Role.BACKEND,
     Role.FRONTEND,
+    "built",
     Role.VERIFIER,
     Role.VALIDATOR,
     "review",
     "complete",
 )
+PLAN_PATH = (*BUILD_PATH[: BUILD_PATH.index("brief") + 1], "planned")
+DEMO_PATH = tuple(step for step in BUILD_PATH if step not in ("question", "built"))
 
 
 class Run(Record):
@@ -46,6 +50,16 @@ class Run(Record):
     history: tuple[Handoff, ...] = ()
     decisions: tuple[Decision, ...] = ()
     pilot: Pilot | None = None
+
+    @property
+    def path(self) -> tuple[str, ...]:
+        """Normal route shared by the coordinator and the run diagram."""
+        if not self.pilot:
+            return DEMO_PATH
+        return BUILD_PATH if self.pilot.implement else PLAN_PATH
+
+    def next_step(self) -> str:
+        return str(self.path[self.path.index(self.stage) + 1])
 
     @property
     def used(self) -> int:
@@ -128,7 +142,7 @@ class Run(Record):
         elif self.waiting == "question":
             if decision.action != "answer" or not decision.scope:
                 raise ValueError("Answer the pagination question with --scope all or page")
-            stage = Role.WRITER.value
+            stage = self.next_step()
         elif self.waiting == "budget":
             if decision.action != "extend" or (decision.budget or 0) <= self.budget:
                 raise ValueError("Extend the total budget above the current limit or cancel")
@@ -141,11 +155,7 @@ class Run(Record):
                 raise ValueError("Review blocked by failed or missing evidence")
             if pilot and self.stage == "review":
                 decision = decision.model_copy(update={"candidate": self.candidate()})
-            stage = (
-                "planned"
-                if pilot and not pilot.implement and stage == "brief"
-                else STEPS[STEPS.index(self.stage) + 1]
-            )
+            stage = self.next_step()
         else:
             raise ValueError("Expected approve, revise or cancel")
         return self.model_copy(
@@ -223,17 +233,11 @@ class Run(Record):
             repairing = any(
                 h.document.role == Role.VALIDATOR for h in engineering.current_build(self.history)
             )
-            stage = {
-                Role.RESEARCHER: "question",
-                Role.WRITER: "story",
-                Role.MANAGER: "brief",
-                Role.BACKEND: Role.VERIFIER.value if repairing else Role.FRONTEND.value,
-                Role.FRONTEND: Role.VERIFIER.value if repairing else "built",
-                Role.VERIFIER: Role.VALIDATOR.value,
-                Role.VALIDATOR: "review",
-            }[role]
+            stage = self.next_step()
             if role == Role.VALIDATOR:
                 stage = review.next_stage(history)
+            elif repairing and role in (Role.BACKEND, Role.FRONTEND):
+                stage = Role.VERIFIER.value
             return self.model_copy(
                 update={
                     "pilot": pilot,
@@ -248,7 +252,7 @@ class Run(Record):
         handoff = Handoff(revision=len(self.history) + 1, inputs=tuple(inputs), document=doc)
         return self.model_copy(
             update={
-                "stage": str(STEPS[STEPS.index(role) + 1]),
+                "stage": self.next_step(),
                 "history": (*self.history, handoff),
             }
         )
