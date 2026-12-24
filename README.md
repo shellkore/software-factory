@@ -1,6 +1,6 @@
 # Software Factory
 
-Software Factory turns a CSV export request into a reviewable patch for a bundled sample application. Eight specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
+Software Factory plans features across [product repositories](#work-across-product-repositories) and produces one reviewable patch per affected repository. The bundled CSV application demonstrates the full eight-agent workflow with isolated tests.
 
 ![Animated SQLite workflow. After story and brief approval, the frontend starts alongside database optimization. The backend waits for the migration. Both paths converge for integration checks, verification, validation and final approval.](docs/agent-flow.svg)
 
@@ -22,19 +22,65 @@ The browser and CLI share `~/.software-factory/demo.sqlite3`. To use another dat
 
 | Task | In the dashboard |
 | --- | --- |
-| Start a run | Choose **New run**, give it an optional label, and choose **Offline demo**, **Codex plan**, or **Codex build**. Set the total attempt limit. All three use the bundled CSV request. |
+| Configure repositories | Open **Products** and choose **Add product**. Add clients, backend services and shared libraries. Choose **New product run** to select a subset and describe the feature. |
+| Start a sample run | Choose **New run**, give it an optional label, and choose **Offline demo**, **Codex plan**, or **Codex build**. Set the total attempt limit. All three use the bundled CSV request. |
 | Monitor work | Open a run in **Graph** view. Select a robot to see its persona, handoffs, attempts, and reported usage. Select a diamond to inspect a decision. **Compact** switches back to the agent strip. |
 | Make decisions | **Approvals** lists every pending decision. Review the requirements, technical brief, and final candidate. You can record a note, change the export scope, extend the budget, retry a failed worker, or cancel at a decision point. Notes stay in the decision history. |
 | Review an implementation | Open **Changes** for the live build diff. Choose **Start verification** from Overview and inspect **Checks** for the criterion results and validator findings. Demo runs show simulated summaries. |
 | Save the result | Approving a verified build enables **Download patch**. [GitHub publication](#export-or-publish-a-draft) remains a separate CLI action with its own approval. |
 
-Use one operator and one active assignment at a time. Avoid advancing the same run from the CLI while the dashboard is working on it. The server listens on the local machine only. It has no account login and is intended for a trusted, single-user computer. Keep it off shared networks and public tunnels.
+Use one operator and one active run at a time. Independent assignments within a run can execute together. Avoid advancing the same run from the CLI while the dashboard is working on it. The server listens on the local machine only. It has no account login and is intended for a trusted, single-user computer. Keep it off shared networks and public tunnels.
 
-Live runs require the [Codex and Docker setup](#run-the-local-agents) below. The browser uses packaged HTML, CSS, JavaScript, and SVG with no separate frontend installation.
+Live product runs need local Git and a signed-in Codex CLI. Live sample runs also need [Docker](#run-the-local-agents). The browser uses packaged HTML, CSS, JavaScript, and SVG with no separate frontend installation.
 
 To exercise the UI with scripted agents, install Chrome and set `FACTORY_BROWSER_TEST=1` for `uv run --locked --with playwright pytest -q tests/test_dashboard.py`. The test uses a temporary database and never publishes.
 
-### Read the LangGraph workflow
+## Work across product repositories
+
+In **Products → Add product**, give the product a short ID such as `storefront`. For each repository, describe its responsibility and choose **Frontend**, **Backend**, or **Both**. Use a credential-free HTTPS link for planning. For code changes, supply an absolute local Git root and list exact files the factory may read and change, one per line.
+
+1. Select **New product run**. Describe the feature and select the repositories available to the project manager. **Product plan** stops after brief approval. **Product patches** also runs the assigned engineers.
+2. Review the research and story. The manager selects affected repositories and specifies owners, files, dependencies, acceptance criteria, interfaces, checks and rollback. A proposed new repository must explain why existing services are unsuitable. Request changes to challenge the split.
+3. Approve the brief. The frontend can build a tracking screen while the backend updates a shared events library. Once the library task finishes, separate backend assignments can update the producer and consumer in parallel. Each task has its own ID. Up to four ready tasks run per batch. Successful results survive a peer failure.
+4. Review and approve the patches. Download them individually or export all patches with a review manifest. A proposed repository gets a starter patch for an empty directory. The factory leaves checkouts and remote repositories untouched.
+
+**Source sharing.** Saving the catalog only stores settings locally. Starting either mode shares the request, selected metadata, listed committed text and relevant handoffs with hosted Codex. Revision requests are shared too. Snapshots and decisions persist in local SQLite. Exclude secrets and share only authorized files. Links are descriptive and never cloned. The factory reads pinned Git HEAD commits, ignoring uncommitted work. Missing listed paths allow new files. Catalog edits apply to future runs.
+
+**Checks.** The host validates ownership, paths, dependencies and patch applicability with `git apply --check` in disposable folders. Project tests are listed for the reviewer. Product runs do not execute them or use the sample’s Docker checks, test verifier, validator or GitHub publication flow.
+
+### Product CLI
+
+Import the [example catalog](docs/product.example.json) to try a metadata-only plan. Its links are placeholders. These commands assume the project virtual environment is active.
+
+```sh
+factory configure docs/product.example.json
+factory products
+factory product storefront "Show delivery status in order history"
+```
+
+For patch generation, edit the saved product in the dashboard or add local checkouts and files to a copy of the catalog. A library entry might look like this.
+
+```json
+{
+  "id": "order-events",
+  "purpose": "Shared library that defines order event types",
+  "owners": ["backend"],
+  "checkout": "D:/Projects/order-events",
+  "files": ["src/events.ts", "tests/events.test.ts"]
+}
+```
+
+```sh
+factory configure my-product.json --replace
+factory product storefront "Add a tracking event" --build --repo orders-api --repo order-events --budget 8
+factory show RUN_ID
+factory decide RUN_ID TICKET approve
+factory export RUN_ID NEW_FOLDER
+```
+
+Use the fresh ticket printed at each stop. Choose `revise --comment "Keep the worker in the existing service"` to request a revision. Omit `--repo` to include a whole product. Budget for three planning attempts plus one per task and any retries. IDs use lowercase letters, digits, underscores and hyphens. Each product supports up to 64 repositories and 100 exact paths per repository. Use regular UTF-8 files up to 64 KiB each, within 256 KiB of combined JSON source data. Hidden paths, symlinks and traversal are excluded.
+
+### Read the sample LangGraph workflow
 
 Follow the arrows across the top row and back along the second row. On phones the graph runs vertically. Green marks completed steps, blue marks running work, amber marks a pause for input, and red marks a failure or blocked review. The link below the graph takes you to the pending task. Selecting a node never approves it.
 
@@ -52,7 +98,7 @@ Codex orchestrates each live assignment. It starts the named subagent in a fresh
 
 ## Run the local agents
 
-Use your existing ChatGPT sign-in for local Codex orchestration. The parent, subagents, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant handoffs to Codex. Builds and reviews also send proposed source, tests, diffs, and check results. The pilot does not accept arbitrary projects yet.
+Use your existing ChatGPT sign-in for local Codex orchestration. The parent, subagents, Docker tests, and SQLite history run locally. **Inference is hosted by OpenAI.** The pilot sends the CSV request, the [bundled synthetic sample](src/software_factory/sample), and relevant handoffs to Codex. Builds and reviews also send proposed source, tests, diffs, and check results. For other repositories, use the product workflow above.
 
 Install [uv](https://docs.astral.sh/uv/), Docker with Linux containers, and a recent [Codex CLI](https://developers.openai.com/codex/cli/) with access to GPT-6.3 Astra. From the repository root, run the following commands.
 

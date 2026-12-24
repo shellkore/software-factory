@@ -30,6 +30,7 @@ class Persona(Record):
     name: Text
     description: Text
     developer_instructions: Text
+    product_instructions: Text | None = None
     model: Text
     model_reasoning_effort: Literal["low", "medium", "high", "xhigh"]
 
@@ -37,11 +38,13 @@ class Persona(Record):
     def revision(self) -> str:
         return hashlib.sha256(self.model_dump_json().encode()).hexdigest()
 
-    def register(self, folder: Path, reference: str) -> list[str]:
+    def register(self, folder: Path, reference: str, product=False) -> list[str]:
         """Register only the chosen role for this temporary Codex parent."""
         layer = folder / f"{self.name}.toml"
+        if product and not self.product_instructions:
+            raise Blocked("Missing product instructions for this agent")
         instructions = (
-            self.developer_instructions
+            (self.product_instructions if product else self.developer_instructions)
             + f'\nFor this assignment include the public task reference "{reference}" '
             'in the top-level "task_reference" field of your JSON response.'
         )

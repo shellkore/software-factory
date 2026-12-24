@@ -8,6 +8,12 @@ The original seven roles and three human decisions follow [Ray Fu’s guide](htt
 
 [Agent roles](#who-does-what) · [Approvals](#workflow-and-human-decisions) · [Communication](#how-agents-communicate) · [Stack](#technology-stack) · [Recovery](#verification-and-recovery) · [CSV example](#csv-export-walkthrough) · [Milestones](#delivery-sequence)
 
+## Product repositories
+
+The [product workflow](../README.md#work-across-product-repositories) shares LangGraph checkpoints, the Codex runner and approval tickets with the CSV pilot. A run freezes the selected repositories, owner permissions, Git revisions and listed sources. The project manager proposes assignments keyed by task ID. Several tasks can have the same owner. Dependencies reference tasks, so a backend library can precede several independent backend service changes. Each output must match the approved task, repository ID and exact paths.
+
+A proposed service split needs an owner, a purpose, a rationale and a starter assignment. It requires human approval and produces a local patch. Product runs check patch applicability and leave repository creation, project-specific testing and publication to the operator. The milestones below describe the original CSV pilot.
+
 ## First release
 
 Start with one operator, one trusted Git repository, and one feature at a time. Use the CLI or the [local dashboard](../README.md#open-the-dashboard) to manage the same coordinator. Use a disposable sample application with synthetic data for the first complete run. The factory is a separate tool from the application it changes.

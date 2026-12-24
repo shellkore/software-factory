@@ -1374,3 +1374,66 @@ textarea {
     transition: none !important;
   }
 }
+
+/* Product catalog and repository assignments */
+.product {
+  margin-bottom: 18px;
+  min-width: 0;
+}
+.product .row,
+.product .inline {
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.product article.sample {
+  padding: 16px;
+}
+.product .inline {
+  margin-top: 0;
+}
+.product details p {
+  padding: 0 14px 8px;
+}
+.product a {
+  color: var(--blue);
+  text-decoration: underline;
+}
+.product article:first-of-type {
+  margin-top: 14px;
+}
+.product details {
+  margin: 16px 0;
+}
+.product summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.product .diff pre {
+  padding: 12px;
+  overflow-x: auto;
+}
+.repo-fields {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+  margin: 16px 0;
+  min-width: 0;
+}
+.repo-fields .pair {
+  margin-top: 10px;
+}
+.repo-fields label {
+  min-width: 0;
+}
+#product-fields h3 {
+  margin-top: 18px;
+}
+#repo-selection small {
+  display: block;
+}
+#repo-selection input {
+  flex-shrink: 0;
+}
+dialog:has(.repo-fields) {
+  width: min(625px, 94vw);
+}

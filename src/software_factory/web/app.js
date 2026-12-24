@@ -1,3 +1,4 @@
+import { productViews } from './products.js';
 import { bot, icon } from './art.js';
 import { connectGraph, gateNames, graph, switchView } from './graph.js';
 
@@ -32,7 +33,13 @@ const names = [
   'Database engineer',
 ];
 const roleName = (role) => names[roles.indexOf(role)] || 'Coordinator';
-const modes = { demo: 'Offline demo', plan: 'Codex plan', build: 'Codex build' };
+const modes = {
+  'product-plan': 'Product plan',
+  'product-build': 'Product patches',
+  demo: 'Offline demo',
+  plan: 'Codex plan',
+  build: 'Codex build',
+};
 const gates = {
   question: 'Export scope',
   story: 'User story',
@@ -42,7 +49,13 @@ const gates = {
   blocked: 'Worker error',
 };
 const tabs = { overview: 'Overview', changes: 'Changes', checks: 'Checks', history: 'Decisions' };
-const sections = { runs: 'Runs', agents: 'Agents', approvals: 'Approvals', changes: 'Changes' };
+const sections = {
+  runs: 'Runs',
+  products: 'Products',
+  agents: 'Agents',
+  approvals: 'Approvals',
+  changes: 'Changes',
+};
 const formatTime = (value) =>
   value ? new Date(value).toLocaleTimeString('en-GB', { hour12: false }) : '—';
 const formatDate = (value) =>
@@ -162,11 +175,29 @@ function currentHandoffs() {
   // Revisions retire the prior implementation while preserving all handoffs for inspection.
   const lastWriter = run.history.findLastIndex((h) => h.document.role === 'story-writer');
   const writing = run.stage === 'story-writer';
-  return run.history.filter((h, i) => h.document.role === 'researcher' || (!writing && i >= lastWriter));
+  return run.history.filter(
+    (h, i) => h.document.role === 'researcher' || (!writing && i >= lastWriter),
+  );
 }
 const doc = (role) => currentHandoffs().findLast((h) => h.document.role === role)?.document;
 function agentStatus(role) {
   if (!run) return ['grey', 'Idle'];
+  if (run.kind === 'product') {
+    if (
+      run.active &&
+      (run.stage === role ||
+        run.brief?.tasks.some((t) => t.owner === role && run.running.includes(t.id)))
+    )
+      return ['blue', 'Running'];
+    if (run.gate === 'blocked' && run.stage === role) return ['red', 'Blocked'];
+    const tasks = run.brief?.tasks.filter((t) => t.owner === role) || [];
+    if (tasks.length) {
+      const n = tasks.filter((t) => run.completed.includes(t.id)).length;
+      return [n === tasks.length ? 'green' : 'grey', n + ' of ' + tasks.length + ' checked'];
+    }
+    if (run.attempts.some((a) => a.role === role && !a.problem)) return ['green', 'Completed'];
+    return ['grey', 'Idle'];
+  }
   if (run.mode === 'plan' && roles.indexOf(role) > 2) return ['grey', 'Excluded'];
   if (role === 'database' && !run.flow.path.includes(role)) return ['grey', 'Excluded'];
   if (run.active && (run.parallel || []).includes(role))
@@ -226,23 +257,27 @@ function render() {
     page === 'run'
       ? `<a href="#runs">Runs</a>${icon('right', 14)}<strong>#${short(selected)}</strong>${tool('copy', 'Copy run ID', 'copy')}`
       : `<strong>${sections[page]}</strong>`;
-  $('#top').innerHTML = `${tool('nav', 'Toggle navigation', 'panel')}<span class="sep"></span>${crumbs}
+  $('#top').innerHTML =
+    `${tool('nav', 'Toggle navigation', 'panel')}<span class="sep"></span>${crumbs}
     <span class="fill"></span><span id="live"><i></i>Local server</span>${button('new', 'New run', 'plus', 'primary')}`;
   const alert =
     failure && failure.id !== dismissed
       ? `<div class="warning">${icon('warn')}<span>${esc(failure.message)}</span>${tool('dismiss', 'Dismiss', 'close')}</div>`
       : '';
   let html;
-  if (page === 'agents') html = agentPage();
+  if (page === 'products') html = products.list(data.products);
+  else if (page === 'agents') html = agentPage();
   else if (page !== 'run') html = listPage();
-  else if (run) html = detail();
+  else if (run) html = run.kind === 'product' ? products.detail(run) : detail();
   else if (data.job?.id === selected)
     html = empty(
       'activity',
       'Starting run',
       data.job.mode === 'demo'
         ? 'Loading the sample…'
-        : 'Checking the Docker baseline and Codex installation…',
+        : data.job.mode.startsWith('product-')
+          ? 'Reading the listed files from local Git commits…'
+          : 'Checking the Docker baseline and Codex installation…',
     );
   else html = empty('folder', 'Run unavailable', '<a href="#runs">Return to all runs</a>');
   $('#content').innerHTML = alert + html;
@@ -273,7 +308,9 @@ function render() {
   }
   if (focused?.id === 'filter') $('#filter')?.focus();
   if (focusKey && !modal.open)
-    document.querySelector(`[data-action="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+    document
+      .querySelector(`[data-action="${CSS.escape(focusKey)}"]`)
+      ?.focus({ preventScroll: true });
   document.title = (page === 'run' ? run?.label || 'Run' : sections[page]) + ' · Software Factory';
 }
 function listPage() {
@@ -326,7 +363,8 @@ function pipeline() {
   const total = run.flow.path.filter((r) => roles.includes(r)).length;
   return `<section class="card pipeline"><div class="row"><h2>Agent pipeline</h2>
     <span class="progress">${n} of ${total} completed <progress max="${total}" value="${n}"></progress></span>${switchView(true)}</div>
-    <div class="track">${run.flow.path.filter(r => roles.includes(r))
+    <div class="track">${run.flow.path
+      .filter((r) => roles.includes(r))
       .map((role) => {
         const i = roles.indexOf(role);
         const [color, text] = agentStatus(role);
@@ -358,7 +396,9 @@ function detail() {
               : 0;
         return `<a href="${link(run, key)}" ${tab === key ? 'aria-current="page"' : ''}>${text}${count ? `<b>${count}</b>` : ''}</a>`;
       })
-      .join('')}</nav><div class="pane">${{ overview, changes, checks, history: decisions }[tab]()}</div>
+      .join(
+        '',
+      )}</nav><div class="pane">${{ overview, changes, checks, history: decisions }[tab]()}</div>
     </section><section class="card activity"><div class="row"><h2>Activity</h2>${button('events', 'View all', 'arrow', 'text')}</div>
       ${events(5)}</section></div>`;
 }
@@ -413,7 +453,12 @@ function events(limit) {
       color: 'blue',
     });
   else
-    sequence.push({ title: status(run)[1], time: run.updated, type: 'circle', color: status(run)[0] });
+    sequence.push({
+      title: status(run)[1],
+      time: run.updated,
+      type: 'circle',
+      color: status(run)[0],
+    });
   return `<ol class="timeline">${sequence
     .reverse()
     .slice(0, limit)
@@ -471,12 +516,14 @@ function overview() {
   const gate = run.gate;
   const story = doc('story-writer');
   const primary = (action, label, sign = 'check') => button(action, label, sign, 'primary');
-  const revision = `<span class="rev">Revision ${run.history.length}</span>`;
+  const revision = `<span class="rev">Revision ${run.history?.length ?? run.used}</span>`;
   let title = '',
     body = '',
     actions = '';
   if (run.active) {
-    title = 'Running ' + ((run.parallel || []).map(roleName).join(' and ') || roleName(run.stage)).toLowerCase();
+    title =
+      'Running ' +
+      ((run.parallel || []).map(roleName).join(' and ') || roleName(run.stage)).toLowerCase();
     body = `<p>The coordinator will pause at the next decision. You can inspect agents while it runs.</p>`;
   } else if (run.interrupted) {
     title = 'Run interrupted';
@@ -498,7 +545,10 @@ function overview() {
     actions = primary('extend', 'Extend budget', 'plus');
   } else if (gate === 'blocked') {
     title = roleName(run.stage) + ' paused';
-    body = blocks([run.attempts.findLast((a) => a.role === run.stage && a.problem)?.problem || 'Check the last assignment.']);
+    body = blocks([
+      run.attempts.findLast((a) => a.role === run.stage && a.problem)?.problem ||
+        'Check the last assignment.',
+    ]);
     actions = primary('retry', 'Retry assignment', 'retry');
   } else if (run.stage === 'built') {
     title = 'Build ready';
@@ -615,7 +665,11 @@ function checks() {
   const passed = currentHandoffs().filter((h) => h.document.checks?.length);
   return passed.length
     ? `<h2>Engineering checks</h2>${passed.map((h) => `<article><strong>${roleName(h.document.role)}</strong><p>${esc(h.document.checks.join(', '))} passed</p></article>`).join('')}`
-    : empty('circle', 'No verification results yet', 'Checks appear as each implementation is tested.');
+    : empty(
+        'circle',
+        'No verification results yet',
+        'Checks appear as each implementation is tested.',
+      );
 }
 function decisions() {
   if (!run.decisions.length)
@@ -646,7 +700,7 @@ function decisions() {
 function agentDetail(i) {
   const a = data.agents[i];
   const attempts = run?.attempts.filter((t) => t.role === a.role) || [];
-  const records = run?.history.filter((h) => h.document.role === a.role) || [];
+  const records = run?.history?.filter((h) => h.document.role === a.role) || [];
   return `<div class="row">${bot(i)}${badge(...agentStatus(a.role))}</div>
     <p>${esc(a.description || a.problem)}</p>
     ${fields([
@@ -656,11 +710,17 @@ function agentDetail(i) {
       ['Revision', a.revision?.slice(0, 12)],
       ['Run', run ? modes[run.mode] : null],
     ])}
+    ${products.agentScope(run, a.role, data.products)}
     ${a.role === 'database' && run?.optimization ? '<h4>Query optimization</h4>' + fields(Object.entries(run.optimization)) : ''}
     ${attempts
       .map(
-        (t, n) => `<details><summary>Attempt ${n + 1} · ${t.problem ? 'Failed' : 'Completed'}</summary>
+        (
+          t,
+          n,
+        ) => `<details><summary>Attempt ${n + 1} · ${t.problem ? 'Failed' : 'Completed'}</summary>
     ${fields([
+      ['Repository', t.repository],
+      ['Assignment', t.task],
       ['Problem', t.problem],
       ['Subagent', t.subagent_id],
       ['Model', t.reported_model || t.model],
@@ -677,7 +737,7 @@ function agentDetail(i) {
       <small>${formatDate(run.times[h.revision])}${h.inputs.length ? ' · Inputs ' + h.inputs.join(', ') : ''}</small>${handoff(h.document)}</article>`,
       )
       .join('')}
-    ${!records.length ? '<p>No handoff recorded yet.</p>' : ''}`;
+    ${!records.length && run?.kind !== 'product' ? '<p>No handoff recorded yet.</p>' : ''}`;
 }
 
 function openDialog(title, html, action = null, submit = 'Confirm', live = '') {
@@ -690,14 +750,33 @@ function openDialog(title, html, action = null, submit = 'Confirm', live = '') {
   modal.showModal();
   modal.scrollTop = 0;
 }
-function newRun() {
+const products = productViews({
+  esc,
+  badge,
+  button,
+  fields,
+  roleName,
+  storyCard,
+  decisions,
+  status,
+  openDialog,
+});
+function chooseProduct() {
+  const p = data.products.find((p) => p.name === $('#product-choice').value);
+  $('#repo-selection').innerHTML = p
+    ? products.selection(p)
+    : '<p>Save a product in Products first.</p>';
+}
+function newRun(productName) {
   openDialog(
     'New run',
     `<label>Run name<input name="label" maxlength="80" placeholder="Export filtered results as CSV"></label>
     <label>Workflow<select name="mode" id="mode"><option value="demo">Offline demo</option>
-    <option value="build">Codex build</option><option value="plan">Codex plan · Planning only</option></select></label>
-    <div class="sample"><h4>Fixed request · filtered-results</h4>
-    <p>Let users export filtered results as CSV.</p><small id="mode-note"></small></div>
+    <option value="build">Codex build</option><option value="plan">Codex plan · Planning only</option>
+    <option value="product-plan">Product plan</option><option value="product-build">Product patches</option></select></label>
+    ${products.options(data.products)}
+    <div class="sample"><div id="fixed-request"><h4>Fixed request · filtered-results</h4>
+    <p>Let users export filtered results as CSV.</p></div><small id="mode-note"></small></div>
     <div class="pair"><label>Attempt budget<input type="number" name="budget" min="1" max="1000" value="7" required></label>
     <label id="timeout">Timeout (seconds)<input name="timeout" type="number" min="1" max="3600" value="240" required></label></div>
     <label class="checkbox" id="db-option"><input type="checkbox" id="sqlite" name="sqlite"> Add indexed SQLite storage and query optimization</label>
@@ -705,20 +784,40 @@ function newRun() {
     'new',
     'Start run',
   );
+  if (productName) {
+    $('#mode').value = 'product-plan';
+    $('#product-choice').value = productName;
+  }
+  chooseProduct();
   configureMode();
 }
 function configureMode() {
   const mode = $('#mode').value;
-  $('#mode-note').textContent =
-    mode === 'demo'
+  const product = mode.startsWith('product-');
+  $('#product-fields').hidden = !product;
+  $('#fixed-request').hidden = product;
+  $('[name=request]').required = product;
+  $('[name=label]').placeholder = product ? 'Optional run name' : 'Export filtered results as CSV';
+  $('#mode-note').textContent = product
+    ? 'Shares selected metadata and listed committed files with hosted Codex and saves them locally. Links alone support planning. Existing patch targets require local Git roots. Project tests will not run.'
+    : mode === 'demo'
       ? 'Uses scripted handoffs. No model calls or file changes.'
       : 'Uses Docker and your signed-in Codex CLI. GPT-6.3 Astra receives the bundled sample and handoffs for hosted inference. This uses your account quota.';
   $('#timeout').hidden = mode === 'demo';
   $('#defect').hidden = mode !== 'demo';
   $('#db-option').hidden = mode !== 'build';
-  $('[name=budget]').value = mode === 'plan' ? 3 : mode === 'build' && $('#sqlite').checked ? 9 : 7;
+  $('[name=budget]').value =
+    mode === 'product-build'
+      ? 12
+      : mode.endsWith('plan')
+        ? 3
+        : mode === 'build' && $('#sqlite').checked
+          ? 9
+          : 7;
 }
 function decision(action) {
+  if (run.kind === 'product' && ['approve', 'revise'].includes(action))
+    return products.decide(run, action);
   const other = run.scope === 'all' ? 'page' : 'all';
   const scopeName = other === 'page' ? 'the 20 visible rows' : 'all 300 matching rows';
   const approval = {
@@ -767,7 +866,7 @@ function decision(action) {
     ],
     retry: [
       'Retry assignment',
-      'Submit another attempt to Codex. It will count toward the attempt budget.',
+      'Resume ready work with Codex. Each attempt counts toward the budget.',
       '',
       'Retry',
     ],
@@ -786,7 +885,7 @@ function decision(action) {
   }[action];
   openDialog(
     title,
-    `<small>#${short(run.id)} · Revision ${run.history.length}</small><p>${esc(copy)}</p>${options}
+    `<small>#${short(run.id)} · Revision ${run.history?.length ?? run.used}</small><p>${esc(copy)}</p>${options}
     ${['verify', 'resume'].includes(action) ? '' : '<label>Decision note (optional)<textarea name="comment" placeholder="Add context to the decision history" rows="3" maxlength="2000"></textarea></label>'}`,
     action,
     confirm,
@@ -831,7 +930,10 @@ function inspector(key) {
           ['Finding', finding?.evidence],
           ['Correction', finding?.correction],
           ['Routed', `#${r.revision} · ${formatTime(run.times[r.revision])}`],
-          ['Rechecked', r.rechecked ? `#${r.rechecked} · ${formatTime(run.times[r.rechecked])}` : null],
+          [
+            'Rechecked',
+            r.rechecked ? `#${r.rechecked} · ${formatTime(run.times[r.rechecked])}` : null,
+          ],
         ])}
         ${button('agent-' + roles.indexOf(r.owner), 'Inspect ' + roleName(r.owner), 'arrow', 'text')}</article>`;
         })
@@ -847,7 +949,8 @@ function inspector(key) {
         run.mode === 'plan'
           ? 'Approving the brief completes the plan.'
           : 'Approval authorizes the engineering assignments.',
-      built: 'After all assigned engineers finish, inspect the diff and start verification from Overview.',
+      built:
+        'After all assigned engineers finish, inspect the diff and start verification from Overview.',
       review: 'Final approval requires passing checks and no blocking findings.',
     };
     if (gate === 'built') {
@@ -855,7 +958,9 @@ function inspector(key) {
       return (
         blocks([description.built]) +
         (first
-          ? fields([['First report', `#${first.revision} · ${formatTime(run.times[first.revision])}`]])
+          ? fields([
+              ['First report', `#${first.revision} · ${formatTime(run.times[first.revision])}`],
+            ])
           : '') +
         (run.stage === 'built' && !run.active
           ? button('goto-task', 'Review build', 'arrow', 'primary')
@@ -863,7 +968,9 @@ function inspector(key) {
       );
     }
     const revisions = key === 'revisions';
-    const history = run.decisions.filter((d) => (revisions ? d.action === 'revise' : d.gate === gate));
+    const history = run.decisions.filter((d) =>
+      revisions ? d.action === 'revise' : d.gate === gate,
+    );
     const intro = revisions
       ? 'A scope change returns the run to the story writer. The new story and brief need fresh approvals.'
       : description[gate];
@@ -922,6 +1029,14 @@ function handle(action) {
   }
   if (action === 'close') return modal.close();
   if (action === 'new') return newRun();
+  if (action === 'add-product') return products.edit();
+  if (action.startsWith('edit-product-'))
+    return products.edit(data.products.find((p) => 'edit-product-' + p.name === action));
+  if (action.startsWith('start-product-')) return newRun(action.slice('start-product-'.length));
+  if (action === 'add-repo') {
+    $('#repo-list').insertAdjacentHTML('beforeend', products.repoFields());
+    return $('#repo-list .repo-fields:last-child input').focus();
+  }
   if (action === 'dismiss') {
     dismissed = data.failure?.id;
     render();
@@ -949,11 +1064,13 @@ function handle(action) {
     );
     return;
   }
-  if (action === 'download' && run.stage === 'complete' && run.patch) {
-    const url = URL.createObjectURL(new Blob([run.patch], { type: 'text/plain' }));
+  if ((action === 'download' || action.startsWith('patch-')) && run.stage === 'complete') {
+    const id = action.startsWith('patch-') ? action.slice(6) : '';
+    const patch = id ? run.patches[id] : run.patch;
+    const url = URL.createObjectURL(new Blob([patch], { type: 'text/plain' }));
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'candidate-' + run.id.slice(0, 8) + '.patch';
+    a.download = id ? id + '.patch' : 'candidate-' + run.id.slice(0, 8) + '.patch';
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
     return;
@@ -964,8 +1081,9 @@ function handle(action) {
       `<h3>Start a run</h3>
     <p>Choose Offline demo for scripted decisions, Codex plan for a technical brief, or Codex build for implementation and verification. All three use the filtered-results CSV pilot.</p>
     <h3>Read the graph</h3><p>Arrows follow the run from left to right, then back across the second row. Select a robot for handoffs or a diamond for a decision. Purple dashed paths show possible returns. Solid purple marks a route the run took. The graph updates when LangGraph saves a checkpoint.</p>
+    <h3>Work across repositories</h3><p>Use Products to register clients, services and libraries. Choose Product plan for architecture decisions or Product patches to generate changes against the listed Git files. Review new repository proposals before approving the brief.</p>
     <h3>Review decisions</h3><p>Choose a scope, then approve or revise the story and technical brief. Run verification on a finished build. Inspect Changes and Checks before final approval.</p>
-    <h3>Local workspace</h3><p>The CLI and browser share a SQLite database. Use one operator at a time. Your notes are saved locally and never issued as new agent instructions.</p>
+    <h3>Local workspace</h3><p>The CLI and browser share a SQLite database. Use one operator at a time. Product revision requests are shared with Codex. Other notes stay local.</p>
     <code>uv run --locked factory ui</code>`,
     );
   if (action === 'events') return openDialog('Run activity', events(), null, '', 'events');
@@ -981,11 +1099,34 @@ modal.addEventListener('submit', async (e) => {
   const fields = new FormData(e.target);
   const action = e.target.dataset.task;
   if (!action) return;
+  if (action === 'save-product') {
+    locked = true;
+    try {
+      await api('products', products.editorPayload(e.target));
+      modal.close();
+      await refresh(true);
+      notify('Product saved');
+    } catch (err) {
+      $('#form-error').textContent = err.message;
+      $('#form-error').scrollIntoView();
+    } finally {
+      locked = false;
+    }
+    return;
+  }
   const starting = action === 'new';
   const body = starting
     ? {
         label: fields.get('label'),
         mode: fields.get('mode'),
+        ...(fields.get('mode').startsWith('product-')
+          ? {
+              product_name: fields.get('product'),
+              catalog_version: fields.get('version'),
+              request: fields.get('request'),
+              repositories: fields.getAll('repos'),
+            }
+          : {}),
         budget: Number(fields.get('budget')),
         timeout: Number(fields.get('timeout')),
         with_database: fields.get('mode') === 'build' && fields.has('sqlite'),
@@ -1018,11 +1159,17 @@ modal.addEventListener('submit', async (e) => {
 });
 document.addEventListener('click', (e) => {
   const button = e.target.closest('[data-action]');
+  if (button?.dataset.action === 'remove-repo') {
+    if ($('#repo-list').children.length > 1) button.closest('fieldset').remove();
+    else notify('A product needs at least one repository.');
+    return;
+  }
   if (button) handle(button.dataset.action);
   if (e.target.closest('#sidebar a')) document.body.classList.remove('nav-open');
 });
 document.addEventListener('change', (e) => {
-  if (['mode','sqlite'].includes(e.target.id)) configureMode();
+  if (['mode', 'sqlite'].includes(e.target.id)) configureMode();
+  if (e.target.id === 'product-choice') chooseProduct();
   if (e.target.id === 'agent-run') location.hash = '#agents/' + e.target.value;
 });
 document.addEventListener('input', (e) => {

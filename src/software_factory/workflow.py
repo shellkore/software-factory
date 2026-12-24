@@ -21,6 +21,7 @@ from .contracts import (
     Verification,
 )
 from .planning import Pilot
+from .product import ProductRun
 
 BUILD_PATH = (
     Role.RESEARCHER,
@@ -83,6 +84,10 @@ class Run(Record):
                 return "planned"
             return self.ready_engineers()[0].value
         return str(self.path[self.path.index(self.stage) + 1])
+
+    @property
+    def revision(self):
+        return len(self.history)
 
     @property
     def used(self) -> int:
@@ -361,20 +366,24 @@ class State(TypedDict):
     run: dict
 
 
+def load_run(raw: dict) -> Run | ProductRun:
+    return (ProductRun if raw.get("kind") == "product" else Run).model_validate(raw)
+
+
 def route(state: State) -> str:
-    run = Run.model_validate(state["run"])
+    run = load_run(state["run"])
     if run.waiting:
         return "operator"
     return END if run.stage in ("complete", "cancelled", "planned", "built") else run.stage
 
 
 def agent(state: State) -> State:
-    return {"run": Run.model_validate(state["run"]).advance().model_dump(mode="json")}
+    return {"run": load_run(state["run"]).advance().model_dump(mode="json")}
 
 
 def operator(state: State) -> State:
-    run = Run.model_validate(state["run"])
-    answer = interrupt({"gate": run.waiting, "revision": len(run.history)})
+    run = load_run(state["run"])
+    answer = interrupt({"gate": run.waiting, "revision": run.revision})
     return {"run": run.decide(Decision.model_validate(answer)).model_dump(mode="json")}
 
 

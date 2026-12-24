@@ -387,3 +387,107 @@ def test_browser_workflow(dashboard, tmp_path, monkeypatch):
         heading("Run cancelled")
         assert not errors
         browser.close()
+
+
+def test_product_catalog_roundtrip_and_stale_settings(dashboard, monkeypatch, tmp_path):
+    from test_products import repo_fixture
+    from test_products import scripted as product_worker
+
+    monkeypatch.setattr(codex, "invoke", product_worker)
+    spec = {
+        "name": "shop",
+        "repositories": [
+            {
+                "id": r,
+                "purpose": r,
+                "owners": [owner],
+                "checkout": repo_fixture(tmp_path / r),
+                "files": ["src/value.txt", "src/added.txt"],
+            }
+            for r, owner in (("web", "frontend"), ("orders", "backend"), ("common", "backend"))
+        ],
+    }
+    request(dashboard, "/api/products", {"product": spec}, 202)
+    original = request(dashboard)["products"][0]
+    spec["repositories"][0]["purpose"] = "Store UI"
+    update = {"product": spec, "previous": original["version"]}
+    request(dashboard, "/api/products", update, 202)
+    request(dashboard, "/api/products", update, 409)
+    saved = request(dashboard)["products"][0]
+    assert saved["repositories"][0]["purpose"] == "Store UI"
+    body = {
+        "mode": "product-build",
+        "budget": 10,
+        "product_name": "shop",
+        "catalog_version": saved["version"],
+        "repositories": ["web", "orders", "common"],
+        "request": "Add order tracking",
+    }
+    rid = request(dashboard, "/api/runs", body, 202)["id"]
+    story = wait(dashboard, rid)
+    assert story["gate"] == "story" and "sources" not in str(story)
+    plan = submit(dashboard, story, "approve")
+    assert plan["brief"]["new_repositories"][0]["id"] == "notifications"
+    review = submit(dashboard, plan, "approve")
+    assert review["ready"] and review["gate"] == "review"
+    assert set(review["patches"]) == {"web", "common", "orders", "notifications"}
+    assert submit(dashboard, review, "approve")["stage"] == "complete"
+
+
+@pytest.mark.skipif(
+    os.getenv("FACTORY_BROWSER_TEST") != "1", reason="requires Playwright and Chrome"
+)
+def test_product_ui(dashboard, monkeypatch, tmp_path):
+    from playwright.sync_api import sync_playwright
+    from test_products import repo_fixture
+    from test_products import scripted as product_worker
+
+    monkeypatch.setattr(codex, "invoke", product_worker)
+    with sync_playwright() as playwright:
+        browser = playwright.chromium.launch(channel="chrome", headless=True)
+        page = browser.new_page(viewport={"width": 1366, "height": 860})
+        page.set_default_timeout(12000)
+        errors = []
+        page.on("pageerror", lambda exc: errors.append(str(exc)))
+        page.goto(f"http://127.0.0.1:{dashboard.server_port}")
+
+        def click(label):
+            page.get_by_role("button", name=label, exact=True).click()
+
+        page.get_by_role("link", name="Products").click()
+        click("Add product")
+        page.locator("input[name=product]").fill("shop")
+        for i, name in enumerate(("web", "common", "orders")):
+            if i:
+                click("Add repository")
+            row = page.locator(".repo-fields").nth(i)
+            row.locator("[name=repo-id]").fill(name)
+            row.locator("[name=purpose]").fill("Owns " + name)
+            row.locator("[name=owners]").select_option("backend" if i else "frontend")
+            row.locator("[name=checkout]").fill(repo_fixture(tmp_path / name))
+            row.locator("[name=files]").fill("src/value.txt\nsrc/added.txt")
+        click("Save product")
+        click("Edit repositories")
+        assert page.locator(".repo-fields").count() == 3
+        click("Back")
+        click("New product run")
+        page.locator("#mode").select_option("product-build")
+        page.locator("[name=request]").fill("Add order tracking")
+        click("Start run")
+        click("Approve story")
+        click("Confirm approval")
+        page.get_by_text("Proposed repository · notifications").wait_for()
+        click("Approve brief")
+        click("Confirm approval")
+        click("Approve patches")
+        click("Confirm approval")
+        with page.expect_download() as download:
+            click("Download orders.patch")
+        assert download.value.suggested_filename == "orders.patch"
+        page.get_by_role("link", name="Agents").click()
+        page.get_by_text("Backend engineer", exact=True).first.click()
+        page.get_by_text("common, orders", exact=True).wait_for()
+        page.get_by_role("link", name="Manage product repositories").click()
+        page.get_by_role("button", name="Edit repositories").wait_for()
+        assert not errors
+        browser.close()

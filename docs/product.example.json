@@ -1,0 +1,29 @@
+{
+  "name": "storefront",
+  "repositories": [
+    {
+      "id": "store-ui",
+      "purpose": "Customer order history and tracking screens",
+      "owners": ["frontend"],
+      "url": "https://example.org/store/store-ui"
+    },
+    {
+      "id": "order-events",
+      "purpose": "Shared library that defines order event types",
+      "owners": ["backend"],
+      "url": "https://example.org/store/order-events"
+    },
+    {
+      "id": "orders-api",
+      "purpose": "Owns order state and publishes order events",
+      "owners": ["backend"],
+      "url": "https://example.org/store/orders-api"
+    },
+    {
+      "id": "delivery-service",
+      "purpose": "Consumes order events and updates delivery status",
+      "owners": ["backend"],
+      "url": "https://example.org/store/delivery-service"
+    }
+  ]
+}

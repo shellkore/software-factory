@@ -1,5 +1,6 @@
 // The same small set of line icons is used throughout the local UI.
 const paths = {
+  products: 'M3 5h7l2 2h9v12H3z M3 10h18',
   runs: 'M5 4h14v16H5z M10 9l5 3-5 3z',
   agents:
     'M12 3v3m-2-3h4M6 7h12a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V9a2 2 0 0 1 2-2M1.5 12v3m21-3v3M9 12v2m6-2v2m-5 3h4',

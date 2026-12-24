@@ -11,8 +11,10 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.types import Command
 from langsmith import tracing_context
 
-from . import baseline, codex, demo, planning
+from . import baseline, codex, demo, planning, product
 from .contracts import Decision
+from .product import ProductRun
+from .repositories import catalog
 from .workflow import Run, workflow
 
 
@@ -37,8 +39,25 @@ def new_run(
     short_export: bool = False,
     with_database: bool = False,
     run_id: str | None = None,
-) -> Run:
+    product_name: str = "",
+    repositories: tuple[str, ...] = (),
+    request: str = "",
+    catalog_version: str = "",
+) -> Run | ProductRun:
     run_id = run_id or uuid4().hex
+    if mode in ("product-plan", "product-build"):
+        spec = catalog(database()).get(product_name)
+        if not spec or (
+            catalog_version and catalog_version != baseline.digest(spec.model_dump(mode="json"))
+        ):
+            raise baseline.Blocked(
+                "Unknown or changed catalog. Reload the product before starting."
+            )
+        return product.create(
+            spec, repositories, request, mode == "product-build", run_id, label, budget, timeout
+        )
+    if product_name or repositories or request:
+        raise baseline.Blocked("Select a product workflow to use a repository catalog")
     if mode == "demo":
         return Run(id=run_id, label=label, profile=demo.profile(budget), short_export=short_export)
     if mode not in ("build", "plan"):
@@ -56,13 +75,13 @@ def new_run(
     )
 
 
-def start_run(run: Run):
+def start_run(run: Run | ProductRun):
     with session(run.id) as (graph, config):
         graph.invoke({"run": run.model_dump(mode="json")}, config)
 
 
 def command(
-    run: Run,
+    run: Run | ProductRun,
     snapshot,
     action: str,
     *,
@@ -73,7 +92,13 @@ def command(
 ):
     """Check the current gate before submitting anything to the checkpointer."""
     if action == "verify":
-        if not run.pilot or not run.pilot.implement or run.stage != "built" or snapshot.next:
+        if (
+            isinstance(run, ProductRun)
+            or not run.pilot
+            or not run.pilot.implement
+            or run.stage != "built"
+            or snapshot.next
+        ):
             raise ValueError("Expected a finished build")
         return run.model_copy(update={"stage": run.next_step()})
     if action == "resume":
@@ -87,7 +112,7 @@ def command(
         at=datetime.now(UTC),
         gate=run.waiting,
         ticket=ticket,
-        revision=len(run.history),
+        revision=run.revision,
         action=action,
         scope=scope,
         budget=budget,

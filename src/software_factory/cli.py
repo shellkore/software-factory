@@ -2,16 +2,20 @@
 
 import json
 from pathlib import Path
+from typing import Annotated
 
 import typer
 
 from . import baseline, codex, engineering, personas, publication, review
 from .contracts import Role
 from .operations import command, database, execute, new_run, session
-from .workflow import Run
+from .product import ProductRun
+from .repositories import Product, catalog
+from .workflow import load_run
 
 app = typer.Typer(
-    no_args_is_help=True, help="Plan, build, verify and review the sample with local Codex agents."
+    no_args_is_help=True,
+    help="Plan product changes across repositories or build and verify the bundled sample.",
 )
 
 
@@ -32,12 +36,14 @@ def load(graph, config):
     snapshot = graph.get_state(config)
     if not snapshot.values:
         raise typer.BadParameter("Unknown run ID")
-    return Run.model_validate(snapshot.values["run"]), snapshot
+    return load_run(snapshot.values["run"]), snapshot
 
 
 def display(graph, config, as_json=False):
     run, snapshot = load(graph, config)
     ticket = snapshot.interrupts[0].id if snapshot.interrupts else None
+    if isinstance(run, ProductRun):
+        return display_product(run, snapshot, ticket, as_json)
     if as_json:
         typer.echo(
             json.dumps(
@@ -136,6 +142,109 @@ def display(graph, config, as_json=False):
         typer.echo(
             "Approved for local export. Publishing requires a separate target-specific approval."
         )
+
+
+def display_product(run, snapshot, ticket, as_json):
+    if as_json:
+        typer.echo(
+            json.dumps(
+                {
+                    "mode": "product-build" if run.implement else "product-plan",
+                    "ticket": ticket,
+                    "gate": run.waiting,
+                    "run": run.model_dump(mode="json", exclude={"repos": {"__all__": {"sources"}}}),
+                },
+                indent=2,
+            )
+        )
+        return
+    typer.echo(
+        f"PRODUCT | {run.id} | {run.product} | {run.waiting or run.stage} | {run.used}/{run.budget}"
+    )
+    typer.echo(run.request)
+    for repo in run.metadata():
+        typer.echo(
+            f"{repo['id']}  {repo['url']}  {repo['commit'] or 'metadata only'}  {', '.join(repo['owners'])}"
+        )
+    for doc in (run.research, run.story, run.brief):
+        if doc:
+            typer.echo(doc.model_dump_json(indent=2))
+    for attempt in run.attempts:
+        if attempt.problem:
+            typer.echo(f"{attempt.role} {attempt.task} {attempt.repository} | {attempt.problem}")
+    if run.deliveries:
+        for name, patch in run.patches().items():
+            typer.echo(f"--- Repository {name} ---")
+            typer.echo(patch, color=False)
+        typer.echo("Patch applicability checked. Project tests have not run.")
+    if ticket:
+        prefix = f"factory decide {run.id} {ticket}"
+        if run.waiting == "budget":
+            typer.echo(f"{prefix} extend --budget {run.budget + 1}")
+        elif run.waiting == "blocked":
+            typer.echo(f"{prefix} retry")
+        else:
+            if run.waiting == "brief" and run.brief.new_repositories:
+                typer.echo(
+                    "Approval includes proposed repository boundaries. No remote repositories will be created."
+                )
+            typer.echo(f"{prefix} approve")
+            typer.echo(f'{prefix} revise --comment "Describe changes"')
+        typer.echo(f"{prefix} cancel")
+    elif snapshot.next:
+        typer.echo(f"factory resume {run.id}")
+    elif run.stage == "complete":
+        typer.echo(f"factory export {run.id} OUTPUT_FOLDER")
+
+
+@app.command("configure")
+def configure_product(file: Path, replace: bool = typer.Option(False, "--replace")):
+    """Register a product and its repositories from a JSON file."""
+    try:
+        spec = Product.model_validate_json(file.read_bytes())
+        catalog(database(), spec, replace)
+    except (OSError, ValueError, baseline.Blocked) as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    typer.echo(f"Saved {spec.name} with {len(spec.repositories)} repositories.")
+
+
+@app.command("products")
+def products():
+    """Show saved catalogs without reading repository contents."""
+    typer.echo(
+        json.dumps([p.model_dump(mode="json") for p in catalog(database()).values()], indent=2)
+    )
+
+
+@app.command("product")
+def start_product(
+    name: str,
+    request: str,
+    repo: Annotated[
+        list[str] | None, typer.Option("--repo", help="Repeat to limit the selected repositories.")
+    ] = None,
+    build: bool = typer.Option(False, "--build", help="Generate patches after approval."),
+    budget: int = typer.Option(12, min=1),
+    timeout: int = typer.Option(240, min=1),
+):
+    """Send selected catalog metadata and listed Git blobs to hosted Codex for a product run."""
+    try:
+        run = new_run(
+            "product-build" if build else "product-plan",
+            budget,
+            timeout,
+            product_name=name,
+            repositories=tuple(repo or ()),
+            request=request,
+        )
+        typer.echo(
+            f"Starting {run.id}. Sharing selected repository metadata and listed committed files with hosted Codex."
+        )
+        with session(run.id) as (graph, config):
+            graph.invoke({"run": run.model_dump(mode="json")}, config)
+            display(graph, config)
+    except (ValueError, baseline.Blocked) as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 def preflight(timeout: int):
@@ -257,7 +366,13 @@ def export(run_id: str, folder: Path):
     with session(run_id) as (graph, config):
         run, _ = load(graph, config)
     try:
-        typer.echo(str(publication.export(run, folder)))
+        typer.echo(
+            str(
+                run.export(folder)
+                if isinstance(run, ProductRun)
+                else publication.export(run, folder)
+            )
+        )
     except (OSError, baseline.Blocked, ValueError) as error:
         raise typer.BadParameter(str(error)) from error
 
@@ -268,6 +383,8 @@ def publish(run_id: str, repo: str, approve: str | None = None):
     with session(run_id) as (graph, config):
         run, _ = load(graph, config)
     try:
+        if isinstance(run, ProductRun):
+            raise baseline.Blocked("Product runs export local patches only.")
         preview, url = publication.publish(run, publication.Target(repo=repo), database(), approve)
     except (baseline.Blocked, ValueError) as error:
         raise typer.BadParameter(str(error)) from error

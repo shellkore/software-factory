@@ -20,11 +20,14 @@ from pydantic import Field, ValidationError
 from . import baseline, engineering, personas, publication, review
 from .contracts import MODEL, Record, Role, Scope
 from .operations import command, database, execute, new_run, session, start_run
-from .workflow import Run
+from .product import ProductRun
+from .repositories import Product, catalog
+from .workflow import load_run
 
 WEB = Path(__file__).with_name("web")
 STATIC = {
     "/": ("index.html", "text/html"),
+    "/products.js": ("products.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/style.css": ("style.css", "text/css"),
     "/art.js": ("art.js", "text/javascript"),
@@ -36,12 +39,21 @@ LOG = logging.getLogger(__name__)
 
 
 class Start(Record):
-    mode: Literal["demo", "plan", "build"]
+    mode: Literal["demo", "plan", "build", "product-plan", "product-build"]
     label: str = Field("", max_length=80)
     budget: int = Field(ge=1, le=1000)
     timeout: int = Field(default=240, ge=1, le=3600)
     short_export: bool = False
     with_database: bool = False
+    product_name: str = ""
+    request: str = Field("", max_length=4000)
+    repositories: tuple[str, ...] = ()
+    catalog_version: str = ""
+
+
+class SaveProduct(Record):
+    product: Product
+    previous: str = ""
 
 
 class Action(Record):
@@ -83,11 +95,19 @@ def describe(role):
 
 
 def summary(run, snapshot, active):
-    mode = ("build" if run.pilot.implement else "plan") if run.pilot else "demo"
-    try:
-        ready = run.ready()
-    except baseline.Blocked, ValueError:
-        ready = False
+    if isinstance(run, ProductRun):
+        mode = "product-build" if run.implement else "product-plan"
+        ready = run.stage == "review" and not run.ready_tasks()
+        changed = bool(run.deliveries)
+    else:
+        mode = ("build" if run.pilot.implement else "plan") if run.pilot else "demo"
+        try:
+            ready = run.ready()
+        except baseline.Blocked, ValueError:
+            ready = False
+        changed = run.stage != Role.WRITER and any(
+            h.document.role in engineering.PATHS for h in engineering.current_build(run.history)
+        )
     return {
         "id": run.id,
         "label": run.label or "Export filtered results as CSV",
@@ -96,10 +116,7 @@ def summary(run, snapshot, active):
         "gate": run.waiting if snapshot.interrupts and not active else None,
         "interrupted": bool(snapshot.next and not snapshot.interrupts and not active),
         "ready": ready,
-        "changed": run.stage != Role.WRITER
-        and any(
-            h.document.role in engineering.PATHS for h in engineering.current_build(run.history)
-        ),
+        "changed": changed,
         "updated": snapshot.created_at,
         "version": snapshot.config["configurable"]["checkpoint_id"],
         "used": run.used,
@@ -138,6 +155,18 @@ def workflow_trace(run, stages):
 
 
 def details(graph, run, snapshot, info):
+    if isinstance(run, ProductRun):
+        doc = run.model_dump(mode="json", exclude={"repos", "deliveries", "reserved", "blocked"})
+        return {
+            **doc,
+            **info,
+            "ticket": snapshot.interrupts[0].id if info["gate"] else None,
+            "repositories": run.metadata(),
+            "repository": run.product,
+            "running": [t.id for t in run.batch()] if info["active"] else [],
+            "completed": [d.task for d in run.deliveries],
+            "patches": run.patches(check=False) if run.deliveries else {},
+        }
     # Old CLI records don't have per-role timestamps. The first checkpoint
     # containing a handoff is the time that the coordinator accepted it.
     times = {}
@@ -205,6 +234,7 @@ class Dashboard:
         self.failure = None
         with session("") as (graph, _):
             empty = not threads(graph)
+        catalog(database())
         if empty:
             start_run(new_run("demo", 7))
         self.watcher = sqlite3.connect(database(), check_same_thread=False)
@@ -244,7 +274,7 @@ class Dashboard:
                 snapshot = graph.get_state({"configurable": {"thread_id": rid}})
                 if not snapshot.values or "run" not in snapshot.values:
                     continue
-                run = Run.model_validate(snapshot.values["run"])
+                run = load_run(snapshot.values["run"])
                 info = summary(run, snapshot, bool(job and rid == job["id"]))
                 rows.append(info)
                 if rid == selected or (not selected and len(rows) == 1):
@@ -256,6 +286,10 @@ class Dashboard:
             "job": job,
             "failure": failure,
             "agents": [describe(role) for role in Role],
+            "products": [
+                p.model_dump(mode="json") | {"version": baseline.digest(p.model_dump(mode="json"))}
+                for p in catalog(database()).values()
+            ],
             "model": MODEL,
             "user": getpass.getuser(),
         }
@@ -264,7 +298,17 @@ class Dashboard:
         with self.lock:
             if self.job:
                 raise ValueError("An assignment is already running.")
+            if isinstance(request, SaveProduct):
+                catalog(database(), request.product, expected=request.previous)
+                self._changed()
+                return {"product": request.product.name}
             if isinstance(request, Start):
+                if request.mode.startswith("product-") and (
+                    not request.catalog_version
+                    or not request.repositories
+                    or not request.request.strip()
+                ):
+                    raise ValueError("Select a saved product, repositories and a request.")
                 rid = uuid4().hex
                 job = {"id": rid, "action": "start", "mode": request.mode, "label": request.label}
             else:
@@ -286,7 +330,7 @@ class Dashboard:
             or snapshot.config["configurable"]["checkpoint_id"] != request.version
         ):
             raise ValueError("This run changed. Refresh before deciding.")
-        run = Run.model_validate(snapshot.values["run"])
+        run = load_run(snapshot.values["run"])
         return command(run, snapshot, **request.model_dump(exclude={"id", "version"}))
 
     def _work(self, rid, request):
@@ -302,6 +346,10 @@ class Dashboard:
                         label=request.label.strip(),
                         short_export=request.short_export,
                         with_database=request.with_database,
+                        product_name=request.product_name,
+                        repositories=request.repositories,
+                        request=request.request,
+                        catalog_version=request.catalog_version,
                     )
                 )
             else:
@@ -380,16 +428,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized(True):
             return self.send(403, {"error": "Reload the dashboard to reconnect."})
-        schema = {"/api/runs": Start, "/api/actions": Action}.get(self.path)
+        schema = {"/api/runs": Start, "/api/actions": Action, "/api/products": SaveProduct}.get(
+            self.path
+        )
         if not schema:
             return self.send(404, {"error": "Unknown endpoint"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 16384 or self.headers.get_content_type() != "application/json":
+            if (
+                not 0 < length <= (131072 if schema == SaveProduct else 16384)
+                or self.headers.get_content_type() != "application/json"
+            ):
                 raise ValueError("Expected a small JSON request.")
             request = schema.model_validate_json(self.rfile.read(length), strict=True)
             receipt = self.server.app.submit(request)
-        except ValidationError:
+        except ValidationError as exc:
+            if schema == SaveProduct:
+                err = exc.errors(include_input=False)[0]
+                return self.send(
+                    400, {"error": ".".join(map(str, err["loc"])) + " — " + err["msg"]}
+                )
             return self.send(400, {"error": "Check the action, budget and form fields."})
         except (baseline.Blocked, ValueError) as exc:
             return self.send(409, {"error": str(exc)})
