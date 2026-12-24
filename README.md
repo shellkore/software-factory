@@ -2,6 +2,10 @@
 
 Software Factory turns a CSV export request into a reviewable patch for a bundled sample application. Eight specialized agents share the work, with a human approving the requirements, the technical plan, and the final result.
 
+![Animated SQLite workflow. After story and brief approval, the frontend starts alongside database optimization. The backend waits for the migration. Both paths converge for integration checks, verification, validation and final approval.](docs/agent-flow.svg)
+
+This example uses the [SQLite build](#include-an-indexed-sqlite-migration). In the standard build, the backend and frontend can start together as soon as you approve the brief.
+
 The [first release stack](docs/implementation-plan.md#technology-stack) pairs **GPT-6.3 Astra** (`gpt-6.3-astra`) through the locally installed Codex CLI with Python 3.14, LangGraph, Pydantic, and SQLite.
 
 ## Open the dashboard
